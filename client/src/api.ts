@@ -249,3 +249,15 @@ export async function updateNickname(params: {
   }
   return data as { nickname: string; leaderboard: LeaderboardResponse };
 }
+
+export async function deleteMyData(): Promise<void> {
+  const res = await fetch(apiUrl('/api/privacy/delete-my-data'), {
+    method: 'POST',
+    headers: buildHeaders(true),
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Failed to delete data' }));
+    throw new Error(err.error || `HTTP ${res.status}`);
+  }
+}

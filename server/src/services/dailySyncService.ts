@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
-import { games, reviews, syncMeta, type GameRow } from '../db/schema.js';
+import { dailyChallenges, games, reviews, syncMeta, type GameRow } from '../db/schema.js';
+import { GameService, DAILY_ROUNDS_COUNT, getUtcDateString } from './gameService.js';
 import {
   fetchSteamAppDetails,
   fetchSteamReviewsPage,
@@ -508,4 +509,68 @@ export async function runDailySync(
     refreshedEn,
     refreshedTr,
   };
+}
+
+/**
+ * Adds `days` UTC calendar days to an ISO date string `YYYY-MM-DD`.
+ */
+export function addUtcDays(utcDateStr: string, days: number): string {
+  const ms = Date.parse(`${utcDateStr}T00:00:00Z`) + days * 24 * 60 * 60 * 1000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/**
+ * Pre-generates any missing Daily Challenges for today and the next `daysAhead` UTC days (default 3)
+ * in both `en` and `tr`, so `daily_challenges`, `used_in_daily_at`, and 30-day game cooldowns
+ * ship baked inside the `latest-db` snapshot.
+ * NEVER regenerates an existing date.
+ */
+export async function pregenerateUpcomingDailies(
+  db: AppDb,
+  opts: {
+    baseUtcDate?: string;
+    daysAhead?: number;
+    gameService?: GameService;
+    onLog?: (msg: string) => void;
+  } = {}
+): Promise<{ generated: Array<{ date: string; lang: SupportedLang }>; skipped: Array<{ date: string; lang: SupportedLang }> }> {
+  const log = opts.onLog ?? ((m: string) => console.log(m));
+  const baseDate = opts.baseUtcDate ?? getUtcDateString();
+  const daysAhead = opts.daysAhead ?? 3;
+  const gameService = opts.gameService ?? new GameService(db);
+
+  const generated: Array<{ date: string; lang: SupportedLang }> = [];
+  const skipped: Array<{ date: string; lang: SupportedLang }> = [];
+
+  for (let offset = 0; offset <= daysAhead; offset++) {
+    const dateStr = addUtcDays(baseDate, offset);
+    for (const lang of ['en', 'tr'] as const) {
+      const existing = db
+        .select({ id: dailyChallenges.id })
+        .from(dailyChallenges)
+        .where(
+          and(
+            eq(dailyChallenges.challengeDate, dateStr),
+            eq(dailyChallenges.language, lang)
+          )
+        )
+        .all();
+
+      if (existing.length >= DAILY_ROUNDS_COUNT) {
+        skipped.push({ date: dateStr, lang });
+        log(`[Pregen Daily] ${dateStr} (${lang.toUpperCase()}): already exists, preserved.`);
+        continue;
+      }
+
+      const res = await gameService.getOrCreateDailyChallenge(lang, dateStr);
+      if (res.rounds.length > 0) {
+        generated.push({ date: dateStr, lang });
+        log(
+          `[Pregen Daily] ${dateStr} (${lang.toUpperCase()}) #${res.challengeNumber}: generated ${res.rounds.length} rounds.`
+        );
+      }
+    }
+  }
+
+  return { generated, skipped };
 }

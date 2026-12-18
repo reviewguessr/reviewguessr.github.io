@@ -163,7 +163,7 @@ describe('ReviewGuessr API & Anti-Cheat', () => {
   it('enforces Daily permanent review exclusion and 30-day game cooldown', async () => {
     const { gameService } = await buildApp({ dbContext: ctx, serveStatic: false });
 
-    const day1 = gameService.getOrCreateDailyChallenge('en', '2026-05-01');
+    const day1 = await gameService.getOrCreateDailyChallenge('en', '2026-05-01');
     const day1Tokens = day1.rounds.map((r) => decryptRoundToken(r.roundToken)!);
     const day1ReviewIds = new Set(day1Tokens.map((t) => t.reviewId));
 
@@ -174,7 +174,7 @@ describe('ReviewGuessr API & Anti-Cheat', () => {
     }
 
     // Day 2: the 6th off-cooldown game MUST appear, and NONE of day 1's reviews may be reused
-    const day2 = gameService.getOrCreateDailyChallenge('en', '2026-05-02');
+    const day2 = await gameService.getOrCreateDailyChallenge('en', '2026-05-02');
     const day2Tokens = day2.rounds.map((r) => decryptRoundToken(r.roundToken)!);
     for (const t of day2Tokens) {
       expect(day1ReviewIds.has(t.reviewId)).toBe(false);

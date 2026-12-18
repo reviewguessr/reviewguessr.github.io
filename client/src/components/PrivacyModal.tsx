@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { SupportedLang } from '../types';
 import { getStrings } from '../i18n';
 import { CloseIcon } from './Icons';
@@ -7,13 +7,28 @@ interface PrivacyModalProps {
   open: boolean;
   lang: SupportedLang;
   onClose: () => void;
+  onDeleteMyData: () => Promise<void>;
 }
 
-export const PrivacyModal: React.FC<PrivacyModalProps> = ({ open, lang, onClose }) => {
+export const PrivacyModal: React.FC<PrivacyModalProps> = ({
+  open,
+  lang,
+  onClose,
+  onDeleteMyData,
+}) => {
   const t = getStrings(lang);
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleted, setDeleted] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setConfirming(false);
+      setDeleted(false);
+      setDeleteError(null);
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -22,6 +37,21 @@ export const PrivacyModal: React.FC<PrivacyModalProps> = ({ open, lang, onClose 
   }, [open, onClose]);
 
   if (!open) return null;
+
+  const handleConfirmDelete = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await onDeleteMyData();
+      setConfirming(false);
+      setDeleted(true);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <div
@@ -67,6 +97,48 @@ export const PrivacyModal: React.FC<PrivacyModalProps> = ({ open, lang, onClose 
             <p className="m-0 pt-1 font-mono-meta text-[11px] text-[#8f98a0]">
               {t.privacyTrademark}
             </p>
+          </div>
+
+          <div className="pt-3 border-t border-[#2a475e]">
+            {deleted ? (
+              <p className="m-0 font-mono-meta text-[12px] text-[#a4d007]">{t.deleteSuccess}</p>
+            ) : !confirming ? (
+              <button
+                type="button"
+                onClick={() => setConfirming(true)}
+                className="h-8 px-3 rounded-[2px] bg-[#213042] border border-[#2a475e] text-[12px] text-[#c94a4a] hover:border-[#c94a4a] transition-colors"
+              >
+                {t.deleteMyDataBtn}
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <p className="m-0 text-[12px] text-[#e6edf3]">{t.deleteConfirmPrompt}</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => void handleConfirmDelete()}
+                    className="h-8 px-3 rounded-[2px] bg-[#c94a4a] text-[#e6edf3] font-medium text-[12px] disabled:opacity-50"
+                  >
+                    {t.deleteConfirmYes}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => {
+                      setConfirming(false);
+                      setDeleteError(null);
+                    }}
+                    className="h-8 px-3 rounded-[2px] bg-[#213042] border border-[#2a475e] text-[12px] text-[#8f98a0] hover:text-[#e6edf3]"
+                  >
+                    {t.deleteConfirmCancel}
+                  </button>
+                </div>
+                {deleteError && (
+                  <p className="m-0 font-mono-meta text-[11px] text-[#c94a4a]">{deleteError}</p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

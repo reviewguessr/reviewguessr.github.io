@@ -150,3 +150,23 @@ export function recordEndlessResult(won: boolean): PlayerStats {
   saveStats(stats);
   return stats;
 }
+
+/**
+ * Deletes all ReviewGuessr keys from browser localStorage (session ID, language, daily progress, stats).
+ */
+export function clearAllLocalData(): void {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('rg_')) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}

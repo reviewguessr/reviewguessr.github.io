@@ -59,6 +59,11 @@ export interface Strings {
   privacyWarranty: string;
   privacyLiability: string;
   privacyTrademark: string;
+  deleteMyDataBtn: string;
+  deleteConfirmPrompt: string;
+  deleteConfirmYes: string;
+  deleteConfirmCancel: string;
+  deleteSuccess: string;
   noMatches: string;
   attemptCounter: (used: number, max: number) => string;
   leaderboardHeading: string;
@@ -126,12 +131,13 @@ const EN: Strings = {
   footer: 'Not affiliated with Valve. Data provided as is.',
   footerPrivacyLink: 'Privacy',
   privacyTitle: 'Privacy & Legal',
-  privacyDataHeading: 'Stored Data & Locations',
+  privacyDataHeading: 'Stored Data',
   privacyDataItems: [
-    'Browser localStorage (your device): anonymous session ID, language preference, Daily Challenge progress, and local game statistics.',
-    'API server SQLite database (Render, Frankfurt, Germany): anonymous session ID with Endless rounds seen (anti-repetition) and submitted bad-review reports (review ID, reason, optional session ID, timestamp). Short-lived 60-second in-memory rate-limit counters (IP + session ID) are never saved to disk.',
-    'Leaderboard database (Upstash Redis, Frankfurt, Germany): anonymous session ID, active Endless round state, verified Endless streaks, and optional 3-5 character leaderboard nickname.',
-    'No user accounts, emails, analytics, or advertising trackers are collected.',
+    'On your device (localStorage): random session ID, language preference, Daily Challenge progress, and local statistics.',
+    'On the game server (Render, Frankfurt): your session ID and rounds seen to prevent repeats. This is temporary and cleared when the server restarts. Your IP address is processed briefly in memory only for rate limiting.',
+    'In the persistent database (Upstash, Frankfurt): session ID, active Endless round and streaks, problematic review reports, and your optional nickname. Your nickname and streak are publicly visible on the leaderboard. Session records expire after 12 months of inactivity. Nicknames, high scores, and reports remain until you delete them.',
+    'Third parties: this site runs on GitHub Pages and Render, and game images are loaded from Steam servers. These services may see your IP address.',
+    'There are no accounts, emails, analytics, or advertising trackers.',
   ],
   privacyLegalHeading: 'Disclaimer & Terms',
   privacyWarranty:
@@ -139,6 +145,12 @@ const EN: Strings = {
   privacyLiability:
     'To the maximum extent permitted by law, neither ReviewGuessr nor Valve Corporation shall be liable for any direct, indirect, incidental, consequential, special, or punitive damages, or any loss of data or profits, arising from your use of or inability to use this site or Steam data.',
   privacyTrademark: 'Steam is a trademark of Valve Corporation.',
+  deleteMyDataBtn: 'Delete my data',
+  deleteConfirmPrompt:
+    'Delete your session, streaks, nickname, reports, and all local browser data?',
+  deleteConfirmYes: 'Yes, delete',
+  deleteConfirmCancel: 'Cancel',
+  deleteSuccess: 'Your data has been deleted.',
   noMatches: 'No matching games',
   attemptCounter: (used, max) => `Attempt ${used}/${max}`,
   leaderboardHeading: 'ENDLESS STREAKS',
@@ -179,7 +191,7 @@ const TR: Strings = {
   missed: 'Bilemedin',
   attemptsLabel: (used, max) => `${used}/${max} tahmin`,
   steamStore: 'Steam Mağazası',
-  reportBadReview: 'Kötü inceleme bildir',
+  reportBadReview: 'Sorunlu yorum bildir',
   reported: 'Bildirildi',
   nextRound: 'Sonraki Tur',
   viewSummary: 'Özeti Gör',
@@ -206,19 +218,26 @@ const TR: Strings = {
   footer: 'Valve ile bağlantılı değildir. Veriler olduğu gibi sunulur.',
   footerPrivacyLink: 'Gizlilik',
   privacyTitle: 'Gizlilik ve Yasal Uyarı',
-  privacyDataHeading: 'Saklanan Veriler ve Konumları',
+  privacyDataHeading: 'Saklanan veriler',
   privacyDataItems: [
-    'Tarayıcı localStorage (cihazınız): anonim oturum kimliği (session ID), dil tercihi, Günlük Mod ilerlemesi ve yerel istatistikler.',
-    'API sunucusu SQLite veritabanı (Render, Frankfurt, Almanya): Sonsuz Modda tekrar önlemek için anonim oturum kimliği ile görülen turlar ve gönderilen kötü inceleme bildirimleri (inceleme kimliği, neden, isteğe bağlı oturum kimliği, zaman damgası). 60 saniyelik geçici hız sınırı sayaçları (IP + oturum kimliği) yalnızca bellekte tutulur, diske yazılmaz.',
-    'Liderlik tablosu veritabanı (Upstash Redis, Frankfurt, Almanya): anonim oturum kimliği, aktif Sonsuz Mod tur durumu, doğrulanmış Sonsuz Mod serileri ve isteğe bağlı 3-5 karakterlik liderlik tablosu takma adı.',
-    'Kullanıcı hesabı, e-posta, analitik veya reklam izleyicisi toplanmaz.',
+    'Cihazınızda (localStorage): rastgele oturum kimliği, dil tercihi, günlük oyun ilerlemesi ve istatistikler.',
+    'Oyun sunucusunda (Render, Frankfurt): tekrarları önlemek için oturum kimliğiniz ve gördüğünüz turlar. Geçicidir, sunucu yeniden başlayınca silinir. Hız sınırı için IP adresi yalnızca bellekte, kısa süreli işlenir.',
+    'Kalıcı veritabanında (Upstash, Frankfurt): oturum kimliği, sonsuz mod turu ve serileri, sorunlu yorum bildirimleri ve seçerseniz takma adınız. Takma adınız ve seriniz tabloda herkese görünür. Oturum kayıtları 12 ay kullanılmazsa silinir. Takma ad, rekor ve bildirimler siz silene kadar kalır.',
+    'Üçüncü taraflar: Site GitHub Pages ve Render üzerinde çalışır, oyun görselleri Steam sunucularından yüklenir. Bu hizmetler IP adresinizi görebilir.',
+    'Hesap, e-posta, analitik veya reklam takibi yoktur.',
   ],
   privacyLegalHeading: 'Garanti Reddi ve Sorumluluk Sınırı',
   privacyWarranty:
     'Bu site ve tüm Steam verileri, satılabilirlik, belirli bir amaca uygunluk, hak ihlali olmaması, doğruluk veya kesintisiz erişim dahil açık ya da zımni hiçbir garanti verilmeksizin "olduğu gibi" ve "mevcut olduğu şekliyle" sunulur.',
   privacyLiability:
     'Yasaların izin verdiği azami ölçüde, ne ReviewGuessr ne de Valve Corporation, bu sitenin veya Steam verilerinin kullanımından ya da kullanılamamasından doğan doğrudan, dolaylı, arızi, sonuçsal, özel veya cezai zararlardan ya da veri/kar kayıplarından sorumlu tutulamaz.',
-  privacyTrademark: 'Steam is a trademark of Valve Corporation.',
+  privacyTrademark: "Steam, Valve Corporation'ın tescilli markasıdır.",
+  deleteMyDataBtn: 'Verilerimi sil',
+  deleteConfirmPrompt:
+    'Oturumunuz, serileriniz, takma adınız, bildirimleriniz ve cihazdaki tüm verileriniz silinsin mi?',
+  deleteConfirmYes: 'Evet, sil',
+  deleteConfirmCancel: 'İptal',
+  deleteSuccess: 'Verileriniz silindi.',
   noMatches: 'Eşleşen oyun yok',
   attemptCounter: (used, max) => `Deneme ${used}/${max}`,
   leaderboardHeading: 'SONSUZ SERİLER',

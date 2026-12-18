@@ -29,7 +29,7 @@ function getOrCreateSessionId(req: FastifyRequest, reply: FastifyReply): string 
     sid = crypto.randomUUID();
   }
 
-  if (fromCookie !== sid) {
+  if (!fromHeader && fromCookie !== sid) {
     reply.setCookie(SESSION_COOKIE_NAME, sid, {
       path: '/',
       httpOnly: true,
@@ -48,6 +48,7 @@ export function registerApiRoutes(
 ): void {
   const guessLimiter = new InMemoryRateLimiter(45, 60_000);
   const nicknameLimiter = new InMemoryRateLimiter(10, 60_000);
+  const deleteLimiter = new InMemoryRateLimiter(10, 60_000);
 
   const healthHandler = async () => {
     const stats = gameService.getHealthStats();
@@ -65,7 +66,7 @@ export function registerApiRoutes(
     const query = req.query as { lang?: string };
     const lang = parseLang(query.lang);
     const sid = getOrCreateSessionId(req, reply);
-    const daily = gameService.getOrCreateDailyChallenge(lang);
+    const daily = await gameService.getOrCreateDailyChallenge(lang);
 
     if (daily.rounds.length === 0) {
       return reply.status(503).send({
@@ -231,7 +232,7 @@ export function registerApiRoutes(
       reason?: string;
     };
 
-    const res = gameService.reportBadReview({
+    const res = await gameService.reportBadReview({
       roundToken: body.roundToken,
       reviewId: body.reviewId,
       reason: body.reason,
@@ -241,6 +242,26 @@ export function registerApiRoutes(
     if (!res.ok) {
       return reply.status(400).send({ error: 'Unable to report review' });
     }
+    return {
+      ok: true,
+      alreadyReported: res.alreadyReported,
+      uniqueReportCount: res.uniqueReportCount,
+      disabled: res.disabled,
+    };
+  });
+
+  app.post('/api/privacy/delete-my-data', async (req, reply) => {
+    const sid = getOrCreateSessionId(req, reply);
+    const limit = deleteLimiter.check(`${req.ip}:${sid}`);
+    if (!limit.allowed) {
+      return reply
+        .status(429)
+        .header('Retry-After', String(limit.retryAfterSec))
+        .send({ error: 'Too many requests. Please wait a minute.' });
+    }
+
+    await gameService.deleteAllSessionData(sid);
+    reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
     return { ok: true };
   });
 }

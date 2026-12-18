@@ -159,6 +159,18 @@ function runIdempotentMigrations(sqlite: Database.Database): void {
     'CREATE INDEX IF NOT EXISTS games_top1000_rank_idx ON games(in_top_1000, popularity_rank);'
   );
 
+  // Enforce one report per (review_id, session_id) in SQLite fallback
+  sqlite.exec(`
+    DELETE FROM reports
+    WHERE session_id IS NOT NULL
+      AND id NOT IN (
+        SELECT MIN(id) FROM reports WHERE session_id IS NOT NULL GROUP BY review_id, session_id
+      );
+  `);
+  sqlite.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS reports_review_session_uniq_idx ON reports(review_id, session_id) WHERE session_id IS NOT NULL;'
+  );
+
   // Backfill last_seeded_at from legacy ISO seeded_at where missing
   sqlite
     .prepare(

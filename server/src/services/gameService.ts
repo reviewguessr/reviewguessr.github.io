@@ -7,6 +7,8 @@ import {
   dailyChallenges,
   reports,
   sessionHistory,
+  endlessSessions,
+  leaderboardEntries,
   type GameRow,
   type ReviewRow,
 } from '../db/schema.js';
@@ -129,6 +131,8 @@ export class GameService {
   private readonly leaderboardStore: LeaderboardStore;
   private searchCache: SearchableGame[] | null = null;
   private searchCacheAt = 0;
+  private disabledReviewsCache: Set<number> | null = null;
+  private disabledReviewsCacheAt = 0;
 
   constructor(db: AppDb, leaderboardStore?: LeaderboardStore) {
     this.db = db;
@@ -137,6 +141,22 @@ export class GameService {
 
   get leaderboardBackend(): 'upstash' | 'sqlite' {
     return this.leaderboardStore.backend;
+  }
+
+  invalidateDisabledReviewsCache(): void {
+    this.disabledReviewsCache = null;
+    this.disabledReviewsCacheAt = 0;
+  }
+
+  async getDisabledReviewIds(): Promise<Set<number>> {
+    const now = Date.now();
+    if (this.disabledReviewsCache && now - this.disabledReviewsCacheAt < 30_000) {
+      return this.disabledReviewsCache;
+    }
+    const set = await this.leaderboardStore.getDisabledReviewIds();
+    this.disabledReviewsCache = set;
+    this.disabledReviewsCacheAt = now;
+    return set;
   }
 
   invalidateSearchCache(): void {
@@ -169,18 +189,23 @@ export class GameService {
 
   /**
    * Returns (or deterministically generates) today's 5 Daily Challenge rounds for a UTC date + language.
+   * Never regenerates an existing date (preserves pre-generated snapshot rounds across restarts & syncs).
    * Enforces:
    * - Permanent exclusion of any review already used in Daily Mode (used_in_daily_at IS NOT NULL).
    * - 30-day cooldown on games used in Daily Mode (last_daily_at / per-lang daily date).
+   * - Excludes reviews disabled via 5+ unique-session reports (surviving restarts & new snapshots).
    */
-  getOrCreateDailyChallenge(lang: SupportedLang, utcDateStr: string = getUtcDateString()): {
+  async getOrCreateDailyChallenge(
+    lang: SupportedLang,
+    utcDateStr: string = getUtcDateString()
+  ): Promise<{
     mode: 'daily';
     lang: SupportedLang;
     challengeDate: string;
     challengeNumber: number;
     totalRounds: number;
     rounds: ClientRound[];
-  } {
+  }> {
     const challengeNumber = getChallengeNumber(utcDateStr);
 
     let existing = this.db
@@ -196,7 +221,8 @@ export class GameService {
       .all();
 
     if (existing.length < DAILY_ROUNDS_COUNT) {
-      this.generateDailyChallengeRows(lang, utcDateStr, challengeNumber);
+      const disabledIds = await this.getDisabledReviewIds();
+      this.generateDailyChallengeRows(lang, utcDateStr, challengeNumber, disabledIds);
       existing = this.db
         .select()
         .from(dailyChallenges)
@@ -247,7 +273,8 @@ export class GameService {
   private generateDailyChallengeRows(
     lang: SupportedLang,
     utcDateStr: string,
-    challengeNumber: number
+    challengeNumber: number,
+    disabledIds: Set<number> = new Set()
   ): void {
     // Load all eligible (unused in daily, non-disabled) reviews for this language
     const unusedReviews = this.db
@@ -260,7 +287,8 @@ export class GameService {
           eq(reviews.isDisabled, 0)
         )
       )
-      .all();
+      .all()
+      .filter((r) => !disabledIds.has(r.id));
 
     // Group eligible reviews by appid
     const byGame = new Map<number, ReviewRow[]>();
@@ -276,7 +304,8 @@ export class GameService {
         .select()
         .from(reviews)
         .where(and(eq(reviews.language, lang), eq(reviews.isDisabled, 0)))
-        .all();
+        .all()
+        .filter((r) => !disabledIds.has(r.id));
       for (const r of allActive) {
         const list = byGame.get(r.appid) ?? [];
         if (!list.some((x) => x.id === r.id)) {
@@ -499,11 +528,13 @@ export class GameService {
       }
     }
 
+    const disabledIds = await this.getDisabledReviewIds();
     const allRawActiveReviews = this.db
       .select()
       .from(reviews)
       .where(and(eq(reviews.language, lang), eq(reviews.isDisabled, 0)))
-      .all();
+      .all()
+      .filter((r) => !disabledIds.has(r.id));
 
     if (allRawActiveReviews.length === 0) return null;
 
@@ -973,46 +1004,73 @@ export class GameService {
     return list;
   }
 
-  reportBadReview(params: {
+  async reportBadReview(params: {
     roundToken?: string;
     reviewId?: number;
     reason?: string;
-    sessionId?: string;
-  }): { ok: boolean; reviewId?: number } {
+    sessionId: string;
+  }): Promise<{
+    ok: boolean;
+    reviewId?: number;
+    alreadyReported?: boolean;
+    uniqueReportCount?: number;
+    disabled?: boolean;
+  }> {
     let reviewId = params.reviewId;
     if (!reviewId && params.roundToken) {
       const payload = decryptRoundToken(params.roundToken);
       if (payload) reviewId = payload.reviewId;
     }
-    if (!reviewId || !Number.isInteger(reviewId)) {
+    if (!reviewId || !Number.isInteger(reviewId) || !params.sessionId) {
       return { ok: false };
     }
 
     const rev = this.db.select().from(reviews).where(eq(reviews.id, reviewId)).get();
     if (!rev) return { ok: false };
 
-    const now = new Date().toISOString();
-    this.db
-      .insert(reports)
-      .values({
-        reviewId,
-        reason: (params.reason || 'bad_review').slice(0, 120),
-        sessionId: params.sessionId ?? null,
-        createdAt: now,
-      })
-      .run();
+    const res = await this.leaderboardStore.reportReview(
+      reviewId,
+      params.sessionId,
+      (params.reason || 'bad_review').slice(0, 120)
+    );
 
-    const nextCount = rev.reportedCount + 1;
-    this.db
-      .update(reviews)
-      .set({
-        reportedCount: nextCount,
-        isDisabled: nextCount >= 5 ? 1 : rev.isDisabled,
-      })
-      .where(eq(reviews.id, reviewId))
-      .run();
+    // Keep local SQLite flags in sync as well when using Upstash
+    if (this.leaderboardStore.backend === 'upstash') {
+      this.db
+        .update(reviews)
+        .set({
+          reportedCount: res.uniqueReportCount,
+          isDisabled: res.disabled ? 1 : rev.isDisabled,
+        })
+        .where(eq(reviews.id, reviewId))
+        .run();
+    }
 
-    return { ok: true, reviewId };
+    this.invalidateDisabledReviewsCache();
+
+    return {
+      ok: true,
+      reviewId,
+      alreadyReported: res.alreadyReported,
+      uniqueReportCount: res.uniqueReportCount,
+      disabled: res.disabled,
+    };
+  }
+
+  /**
+   * Permanently deletes all data associated with a session across Upstash Redis (session, player,
+   * leaderboard, reports) AND SQLite (session_history, reports, endless_sessions, leaderboard_entries).
+   */
+  async deleteAllSessionData(sessionId: string): Promise<void> {
+    await this.leaderboardStore.deleteSessionData(sessionId);
+
+    // Also clear any ephemeral SQLite records for this session (e.g. Render's session_history)
+    this.db.delete(sessionHistory).where(eq(sessionHistory.sessionId, sessionId)).run();
+    this.db.delete(reports).where(eq(reports.sessionId, sessionId)).run();
+    this.db.delete(endlessSessions).where(eq(endlessSessions.sessionId, sessionId)).run();
+    this.db.delete(leaderboardEntries).where(eq(leaderboardEntries.sessionId, sessionId)).run();
+
+    this.invalidateDisabledReviewsCache();
   }
 
   getHealthStats(): {

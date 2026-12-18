@@ -12,6 +12,7 @@ import type {
 } from './types';
 import {
   apiUrl,
+  deleteMyData,
   fetchCluesUpTo,
   fetchDaily,
   fetchEndless,
@@ -22,6 +23,7 @@ import {
 } from './api';
 import { getStrings } from './i18n';
 import {
+  clearAllLocalData,
   getInitialLang,
   loadDailyProgress,
   loadStats,
@@ -227,6 +229,23 @@ export const App: React.FC = () => {
   const handleSaveNickname = async (nickname: string) => {
     const res = await updateNickname({ nickname, scope: lbScope, activeLang: lang });
     setLbData(res.leaderboard);
+  };
+
+  const handleDeleteMyData = async () => {
+    await deleteMyData();
+    clearAllLocalData();
+    setStats(loadStats());
+    setDailyRounds({});
+    setDailyRoundIndex(0);
+    setShowDailySummary(false);
+    setEndlessRoundState(createEmptyRoundState());
+    setServerEndlessStreak({ current: 0, best: 0 });
+    await refreshLeaderboard(lbScope, lang);
+    if (mode === 'daily') {
+      await loadDailyMode(lang);
+    } else {
+      await loadNextEndlessRound(lang);
+    }
   };
 
   const activeRound =
@@ -567,6 +586,7 @@ export const App: React.FC = () => {
         open={privacyOpen}
         lang={lang}
         onClose={() => setPrivacyOpen(false)}
+        onDeleteMyData={handleDeleteMyData}
       />
     </div>
   );

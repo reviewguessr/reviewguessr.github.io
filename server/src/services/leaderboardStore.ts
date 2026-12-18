@@ -1,10 +1,21 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
-import { endlessSessions, leaderboardEntries } from '../db/schema.js';
+import {
+  endlessSessions,
+  leaderboardEntries,
+  reports,
+  reviews,
+  sessionHistory,
+} from '../db/schema.js';
 import type { SupportedLang } from '../lib/reviewFilter.js';
 import { config } from '../config.js';
 
 export type LeaderboardScope = 'all' | 'en' | 'tr';
+
+/** 12 months (365 days) inactivity TTL for Redis session keys */
+export const SESSION_TTL_SECONDS = 365 * 24 * 60 * 60;
+/** Number of unique reporting sessions required to auto-disable a review */
+export const REPORT_DISABLE_THRESHOLD = 5;
 
 export interface ActiveEndlessRound {
   roundToken: string;
@@ -56,6 +67,12 @@ export interface LeaderboardSnapshot {
   me: LeaderboardMe;
 }
 
+export interface ReportResult {
+  alreadyReported: boolean;
+  uniqueReportCount: number;
+  disabled: boolean;
+}
+
 export interface LeaderboardStore {
   readonly backend: 'upstash' | 'sqlite';
   getSession(sessionId: string, lang: SupportedLang): Promise<EndlessSessionRecord>;
@@ -74,6 +91,9 @@ export interface LeaderboardStore {
     activeLang: SupportedLang,
     limit?: number
   ): Promise<LeaderboardSnapshot>;
+  reportReview(reviewId: number, sessionId: string, reason: string): Promise<ReportResult>;
+  getDisabledReviewIds(): Promise<Set<number>>;
+  deleteSessionData(sessionId: string): Promise<void>;
 }
 
 const MAX_TIE_TS_SEC = 9_999_999_999;
@@ -114,7 +134,6 @@ function computeBestAll(profile: PlayerProfileRecord): {
   if (profile.bestTr > profile.bestEn) {
     return { streak: profile.bestTr, lang: 'tr', updatedAt: profile.bestTrAt };
   }
-  // Equal: earlier achieved wins
   if (profile.bestEn === 0) {
     return { streak: 0, lang: 'en', updatedAt: 0 };
   }
@@ -126,6 +145,8 @@ function computeBestAll(profile: PlayerProfileRecord): {
 
 /**
  * Production Upstash Redis REST implementation (zero native deps, survives Render Free restarts & DB sync).
+ * - Session keys (`session:<sid>:<lang>`) expire after 12 months of inactivity (TTL refreshed on read/write).
+ * - Player profiles, leaderboard scores, and review reports persist until deleted via "Delete my data".
  */
 export class UpstashLeaderboardStore implements LeaderboardStore {
   readonly backend = 'upstash' as const;
@@ -156,7 +177,9 @@ export class UpstashLeaderboardStore implements LeaderboardStore {
     return json.result as T;
   }
 
-  private async pipeline(commands: Array<Array<string | number>>): Promise<Array<{ result?: unknown; error?: string }>> {
+  private async pipeline(
+    commands: Array<Array<string | number>>
+  ): Promise<Array<{ result?: unknown; error?: string }>> {
     if (commands.length === 0) return [];
     const res = await fetch(`${this.baseUrl}/pipeline`, {
       method: 'POST',
@@ -184,8 +207,23 @@ export class UpstashLeaderboardStore implements LeaderboardStore {
     return `lb:endless:${scope}`;
   }
 
+  private reportReviewKey(reviewId: number): string {
+    return `report:review:${reviewId}`;
+  }
+
+  private reportSessionKey(sessionId: string): string {
+    return `report:session:${sessionId}`;
+  }
+
+  private readonly disabledReviewsKey = 'disabled:reviews';
+
   async getSession(sessionId: string, lang: SupportedLang): Promise<EndlessSessionRecord> {
-    const raw = await this.cmd<string | null>(['GET', this.sessionKey(sessionId, lang)]);
+    const key = this.sessionKey(sessionId, lang);
+    const res = await this.pipeline([
+      ['GET', key],
+      ['EXPIRE', key, SESSION_TTL_SECONDS],
+    ]);
+    const raw = (res[0]?.result as string | null) ?? null;
     if (!raw) return emptySession();
     try {
       const parsed = JSON.parse(raw) as Partial<EndlessSessionRecord>;
@@ -205,7 +243,13 @@ export class UpstashLeaderboardStore implements LeaderboardStore {
     lang: SupportedLang,
     data: EndlessSessionRecord
   ): Promise<void> {
-    await this.cmd(['SET', this.sessionKey(sessionId, lang), JSON.stringify(data)]);
+    await this.cmd([
+      'SET',
+      this.sessionKey(sessionId, lang),
+      JSON.stringify(data),
+      'EX',
+      SESSION_TTL_SECONDS,
+    ]);
   }
 
   async getPlayerProfile(sessionId: string): Promise<PlayerProfileRecord> {
@@ -314,11 +358,13 @@ export class UpstashLeaderboardStore implements LeaderboardStore {
     limit = 10
   ): Promise<LeaderboardSnapshot> {
     const key = this.lbKey(scope);
+    const sessKey = this.sessionKey(sessionId, activeLang);
     const results = await this.pipeline([
       ['ZREVRANGE', key, 0, Math.max(limit + 4, 14), 'WITHSCORES'],
       ['ZREVRANK', key, sessionId],
       ['GET', this.playerKey(sessionId)],
-      ['GET', this.sessionKey(sessionId, activeLang)],
+      ['GET', sessKey],
+      ['EXPIRE', sessKey, SESSION_TTL_SECONDS],
     ]);
 
     const rawRange = (results[0]?.result as string[] | null) ?? [];
@@ -358,8 +404,7 @@ export class UpstashLeaderboardStore implements LeaderboardStore {
         if (streak < 1) continue;
 
         rankCounter++;
-        const entryLang: SupportedLang =
-          scope === 'all' ? computeBestAll(prof).lang : scope;
+        const entryLang: SupportedLang = scope === 'all' ? computeBestAll(prof).lang : scope;
         const updatedAt =
           scope === 'en'
             ? prof.bestEnAt
@@ -396,6 +441,83 @@ export class UpstashLeaderboardStore implements LeaderboardStore {
       },
     };
   }
+
+  async reportReview(reviewId: number, sessionId: string, _reason: string): Promise<ReportResult> {
+    const revKey = this.reportReviewKey(reviewId);
+    const sessKey = this.reportSessionKey(sessionId);
+
+    const res = await this.pipeline([
+      ['SADD', revKey, sessionId],
+      ['SADD', sessKey, String(reviewId)],
+      ['SCARD', revKey],
+    ]);
+
+    const added = Number(res[0]?.result ?? 0);
+    const uniqueReportCount = Number(res[2]?.result ?? 0);
+    const disabled = uniqueReportCount >= REPORT_DISABLE_THRESHOLD;
+
+    if (disabled) {
+      await this.cmd(['SADD', this.disabledReviewsKey, String(reviewId)]);
+    }
+
+    return {
+      alreadyReported: added === 0,
+      uniqueReportCount,
+      disabled,
+    };
+  }
+
+  async getDisabledReviewIds(): Promise<Set<number>> {
+    const members = await this.cmd<string[] | null>(['SMEMBERS', this.disabledReviewsKey]);
+    const out = new Set<number>();
+    if (Array.isArray(members)) {
+      for (const m of members) {
+        const n = Number(m);
+        if (Number.isInteger(n) && n > 0) out.add(n);
+      }
+    }
+    return out;
+  }
+
+  async deleteSessionData(sessionId: string): Promise<void> {
+    const reportedIds =
+      (await this.cmd<string[] | null>(['SMEMBERS', this.reportSessionKey(sessionId)])) ?? [];
+
+    const commands: Array<Array<string | number>> = [
+      ['DEL', this.sessionKey(sessionId, 'en')],
+      ['DEL', this.sessionKey(sessionId, 'tr')],
+      ['DEL', this.playerKey(sessionId)],
+      ['DEL', this.reportSessionKey(sessionId)],
+      ['ZREM', this.lbKey('all'), sessionId],
+      ['ZREM', this.lbKey('en'), sessionId],
+      ['ZREM', this.lbKey('tr'), sessionId],
+    ];
+
+    const numericReportedIds: number[] = [];
+    for (const rawId of reportedIds) {
+      const rid = Number(rawId);
+      if (Number.isInteger(rid) && rid > 0) {
+        numericReportedIds.push(rid);
+        commands.push(['SREM', this.reportReviewKey(rid), sessionId]);
+        commands.push(['SCARD', this.reportReviewKey(rid)]);
+      }
+    }
+
+    const results = await this.pipeline(commands);
+
+    // Re-enable any review that dropped below 5 unique reporting sessions
+    const reenableCmds: Array<Array<string | number>> = [];
+    const baseOffset = 7;
+    for (let i = 0; i < numericReportedIds.length; i++) {
+      const remaining = Number(results[baseOffset + i * 2 + 1]?.result ?? 0);
+      if (remaining < REPORT_DISABLE_THRESHOLD) {
+        reenableCmds.push(['SREM', this.disabledReviewsKey, String(numericReportedIds[i])]);
+      }
+    }
+    if (reenableCmds.length > 0) {
+      await this.pipeline(reenableCmds);
+    }
+  }
 }
 
 /**
@@ -417,6 +539,15 @@ export class SqliteLeaderboardStore implements LeaderboardStore {
       .get();
 
     if (!row) return emptySession();
+
+    // Respect 12-month inactivity TTL locally as well
+    if (row.updatedAt > 0 && Date.now() - row.updatedAt > SESSION_TTL_SECONDS * 1000) {
+      this.db
+        .delete(endlessSessions)
+        .where(and(eq(endlessSessions.sessionId, sessionId), eq(endlessSessions.language, lang)))
+        .run();
+      return emptySession();
+    }
 
     let activeRound: ActiveEndlessRound | null = null;
     if (row.activeRoundJson) {
@@ -629,7 +760,6 @@ export class SqliteLeaderboardStore implements LeaderboardStore {
       }
     }
 
-    // Sort: highest streak first, earliest timestamp wins ties
     ranked.sort((a, b) => b.streak - a.streak || a.updatedAt - b.updatedAt);
 
     let myRank: number | null = null;
@@ -668,6 +798,118 @@ export class SqliteLeaderboardStore implements LeaderboardStore {
         rank: myRank,
       },
     };
+  }
+
+  async reportReview(reviewId: number, sessionId: string, reason: string): Promise<ReportResult> {
+    const existing = this.db
+      .select({ id: reports.id })
+      .from(reports)
+      .where(and(eq(reports.reviewId, reviewId), eq(reports.sessionId, sessionId)))
+      .get();
+
+    const alreadyReported = Boolean(existing);
+    if (!alreadyReported) {
+      this.db
+        .insert(reports)
+        .values({
+          reviewId,
+          reason: (reason || 'bad_review').slice(0, 120),
+          sessionId,
+          createdAt: new Date().toISOString(),
+        })
+        .run();
+    }
+
+    const rowsForReview = this.db
+      .select({ sessionId: reports.sessionId })
+      .from(reports)
+      .where(eq(reports.reviewId, reviewId))
+      .all();
+
+    const uniqueSessions = new Set(rowsForReview.map((r) => r.sessionId).filter(Boolean));
+    const uniqueReportCount = uniqueSessions.size;
+    const disabled = uniqueReportCount >= REPORT_DISABLE_THRESHOLD;
+
+    this.db
+      .update(reviews)
+      .set({
+        reportedCount: uniqueReportCount,
+        isDisabled: disabled ? 1 : 0,
+      })
+      .where(eq(reviews.id, reviewId))
+      .run();
+
+    return { alreadyReported, uniqueReportCount, disabled };
+  }
+
+  async getDisabledReviewIds(): Promise<Set<number>> {
+    const disabledRows = this.db
+      .select({ id: reviews.id })
+      .from(reviews)
+      .where(eq(reviews.isDisabled, 1))
+      .all();
+
+    const out = new Set<number>(disabledRows.map((r) => r.id));
+
+    // Also compute from reports table directly so threshold logic is always consistent
+    const allReports = this.db
+      .select({ reviewId: reports.reviewId, sessionId: reports.sessionId })
+      .from(reports)
+      .all();
+    const byRev = new Map<number, Set<string>>();
+    for (const r of allReports) {
+      if (!r.sessionId) continue;
+      const set = byRev.get(r.reviewId) ?? new Set<string>();
+      set.add(r.sessionId);
+      byRev.set(r.reviewId, set);
+    }
+    for (const [revId, set] of byRev) {
+      if (set.size >= REPORT_DISABLE_THRESHOLD) out.add(revId);
+    }
+
+    return out;
+  }
+
+  async deleteSessionData(sessionId: string): Promise<void> {
+    const affectedReports = this.db
+      .select({ reviewId: reports.reviewId })
+      .from(reports)
+      .where(eq(reports.sessionId, sessionId))
+      .all();
+    const affectedReviewIds = Array.from(new Set(affectedReports.map((r) => r.reviewId)));
+
+    this.db.delete(endlessSessions).where(eq(endlessSessions.sessionId, sessionId)).run();
+    this.db.delete(leaderboardEntries).where(eq(leaderboardEntries.sessionId, sessionId)).run();
+    this.db.delete(reports).where(eq(reports.sessionId, sessionId)).run();
+    this.db.delete(sessionHistory).where(eq(sessionHistory.sessionId, sessionId)).run();
+
+    if (affectedReviewIds.length > 0) {
+      const remaining = this.db
+        .select({ reviewId: reports.reviewId, sessionId: reports.sessionId })
+        .from(reports)
+        .where(inArray(reports.reviewId, affectedReviewIds))
+        .all();
+
+      const counts = new Map<number, Set<string>>();
+      for (const r of remaining) {
+        if (!r.sessionId) continue;
+        const set = counts.get(r.reviewId) ?? new Set<string>();
+        set.add(r.sessionId);
+        counts.set(r.reviewId, set);
+      }
+
+      for (const rid of affectedReviewIds) {
+        const cnt = counts.get(rid)?.size ?? 0;
+        this.db
+          .update(reviews)
+          .set({
+            reportedCount: cnt,
+            isDisabled: cnt >= REPORT_DISABLE_THRESHOLD ? 1 : 0,
+          })
+          .where(eq(reviews.id, rid))
+          .run();
+      }
+    }
   }
 }
 

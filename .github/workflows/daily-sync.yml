@@ -41,10 +41,14 @@ jobs:
             echo "No existing latest-db release found; starting fresh."
           fi
 
-      - name: Run daily Top 1000 sync & checkpoint DB
+      - name: Run daily Top 1000 sync, pre-generate upcoming dailies & checkpoint DB
+        env:
+          UPSTASH_REDIS_REST_URL: ${{ secrets.UPSTASH_REDIS_REST_URL }}
+          UPSTASH_REDIS_REST_TOKEN: ${{ secrets.UPSTASH_REDIS_REST_TOKEN }}
         run: |
-          npm run sync:daily
-          npm run db:checkpoint
+          npm --prefix server run sync:daily -- --max-new 150
+          npm --prefix server run pregen:daily
+          npm --prefix server run db:checkpoint
           ls -lh data/reviewguessr.db
 
       - name: Upload updated DB to latest-db release
