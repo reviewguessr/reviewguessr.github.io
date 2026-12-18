@@ -187,7 +187,7 @@ describe('ReviewGuessr API & Anti-Cheat', () => {
     const seenReviewIds = new Set<number>();
 
     // We have 6 games * 2 reviews = 12 total EN reviews.
-    // Request 12 endless rounds: all 12 must be unique reviews!
+    // Request 12 endless rounds, finishing each round before requesting the next (anti-reroll lock):
     for (let i = 0; i < 12; i++) {
       const res = await app.inject({
         method: 'GET',
@@ -197,9 +197,20 @@ describe('ReviewGuessr API & Anti-Cheat', () => {
       expect(res.statusCode).toBe(200);
       const data = res.json();
       expect(data.recycledHistory).toBe(false);
+      expect(data.restored).toBe(false);
       const payload = decryptRoundToken(data.roundToken)!;
       expect(seenReviewIds.has(payload.reviewId)).toBe(false);
       seenReviewIds.add(payload.reviewId);
+
+      // Win the active round so the next /api/endless deals a fresh round
+      const winRes = await app.inject({
+        method: 'POST',
+        url: '/api/guess',
+        headers: { 'x-session-id': sid },
+        payload: { roundToken: data.roundToken, guessedAppId: payload.appid, attemptNumber: 1 },
+      });
+      expect(winRes.statusCode).toBe(200);
+      expect(winRes.json().status).toBe('won');
     }
 
     expect(seenReviewIds.size).toBe(12);

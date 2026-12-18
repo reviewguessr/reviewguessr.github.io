@@ -51,8 +51,26 @@ export interface Strings {
   wakingServer: string;
   retry: string;
   footer: string;
+  footerPrivacyLink: string;
+  privacyTitle: string;
+  privacyDataHeading: string;
+  privacyDataItems: string[];
+  privacyLegalHeading: string;
+  privacyWarranty: string;
+  privacyLiability: string;
+  privacyTrademark: string;
   noMatches: string;
   attemptCounter: (used: number, max: number) => string;
+  leaderboardHeading: string;
+  leaderboardAll: string;
+  leaderboardCurrent: string;
+  leaderboardBest: string;
+  leaderboardSetName: string;
+  leaderboardSave: string;
+  leaderboardPlaceholder: string;
+  leaderboardEmpty: string;
+  leaderboardTitle: string;
+  leaderboardYou: string;
 }
 
 const EN: Strings = {
@@ -105,9 +123,34 @@ const EN: Strings = {
   loading: 'Loading dossier...',
   wakingServer: 'Waking up server (~30s)...',
   retry: 'Retry',
-  footer: 'Not affiliated with Valve Corp. Data powered by Steam.',
+  footer: 'Not affiliated with Valve. Data provided as is.',
+  footerPrivacyLink: 'Privacy',
+  privacyTitle: 'Privacy & Legal',
+  privacyDataHeading: 'Stored Data & Locations',
+  privacyDataItems: [
+    'Browser localStorage (your device): anonymous session ID, language preference, Daily Challenge progress, and local game statistics.',
+    'API server SQLite database (Render, Frankfurt, Germany): anonymous session ID with Endless rounds seen (anti-repetition) and submitted bad-review reports (review ID, reason, optional session ID, timestamp). Short-lived 60-second in-memory rate-limit counters (IP + session ID) are never saved to disk.',
+    'Leaderboard database (Upstash Redis, Frankfurt, Germany): anonymous session ID, active Endless round state, verified Endless streaks, and optional 3-5 character leaderboard nickname.',
+    'No user accounts, emails, analytics, or advertising trackers are collected.',
+  ],
+  privacyLegalHeading: 'Disclaimer & Terms',
+  privacyWarranty:
+    'This site and all Steam data are provided "as is" and "as available" without warranties of any kind, express or implied, including warranties of merchantability, fitness for a particular purpose, non-infringement, accuracy, or uninterrupted availability.',
+  privacyLiability:
+    'To the maximum extent permitted by law, neither ReviewGuessr nor Valve Corporation shall be liable for any direct, indirect, incidental, consequential, special, or punitive damages, or any loss of data or profits, arising from your use of or inability to use this site or Steam data.',
+  privacyTrademark: 'Steam is a trademark of Valve Corporation.',
   noMatches: 'No matching games',
   attemptCounter: (used, max) => `Attempt ${used}/${max}`,
+  leaderboardHeading: 'ENDLESS STREAKS',
+  leaderboardAll: 'All',
+  leaderboardCurrent: 'Current',
+  leaderboardBest: 'Best',
+  leaderboardSetName: 'Set name',
+  leaderboardSave: 'Save',
+  leaderboardPlaceholder: '3-5 chars',
+  leaderboardEmpty: 'No verified streaks yet.',
+  leaderboardTitle: 'Endless Streaks',
+  leaderboardYou: 'You',
 };
 
 const TR: Strings = {
@@ -160,9 +203,34 @@ const TR: Strings = {
   loading: 'Dosya yükleniyor...',
   wakingServer: 'Sunucu uyku modundan uyanıyor (~30 sn)...',
   retry: 'Tekrar Dene',
-  footer: 'Not affiliated with Valve Corp. Data powered by Steam.',
+  footer: 'Valve ile bağlantılı değildir. Veriler olduğu gibi sunulur.',
+  footerPrivacyLink: 'Gizlilik',
+  privacyTitle: 'Gizlilik ve Yasal Uyarı',
+  privacyDataHeading: 'Saklanan Veriler ve Konumları',
+  privacyDataItems: [
+    'Tarayıcı localStorage (cihazınız): anonim oturum kimliği (session ID), dil tercihi, Günlük Mod ilerlemesi ve yerel istatistikler.',
+    'API sunucusu SQLite veritabanı (Render, Frankfurt, Almanya): Sonsuz Modda tekrar önlemek için anonim oturum kimliği ile görülen turlar ve gönderilen kötü inceleme bildirimleri (inceleme kimliği, neden, isteğe bağlı oturum kimliği, zaman damgası). 60 saniyelik geçici hız sınırı sayaçları (IP + oturum kimliği) yalnızca bellekte tutulur, diske yazılmaz.',
+    'Liderlik tablosu veritabanı (Upstash Redis, Frankfurt, Almanya): anonim oturum kimliği, aktif Sonsuz Mod tur durumu, doğrulanmış Sonsuz Mod serileri ve isteğe bağlı 3-5 karakterlik liderlik tablosu takma adı.',
+    'Kullanıcı hesabı, e-posta, analitik veya reklam izleyicisi toplanmaz.',
+  ],
+  privacyLegalHeading: 'Garanti Reddi ve Sorumluluk Sınırı',
+  privacyWarranty:
+    'Bu site ve tüm Steam verileri, satılabilirlik, belirli bir amaca uygunluk, hak ihlali olmaması, doğruluk veya kesintisiz erişim dahil açık ya da zımni hiçbir garanti verilmeksizin "olduğu gibi" ve "mevcut olduğu şekliyle" sunulur.',
+  privacyLiability:
+    'Yasaların izin verdiği azami ölçüde, ne ReviewGuessr ne de Valve Corporation, bu sitenin veya Steam verilerinin kullanımından ya da kullanılamamasından doğan doğrudan, dolaylı, arızi, sonuçsal, özel veya cezai zararlardan ya da veri/kar kayıplarından sorumlu tutulamaz.',
+  privacyTrademark: 'Steam is a trademark of Valve Corporation.',
   noMatches: 'Eşleşen oyun yok',
   attemptCounter: (used, max) => `Deneme ${used}/${max}`,
+  leaderboardHeading: 'SONSUZ SERİLER',
+  leaderboardAll: 'Tümü',
+  leaderboardCurrent: 'Anlık',
+  leaderboardBest: 'En İyi',
+  leaderboardSetName: 'İsim ekle',
+  leaderboardSave: 'Kaydet',
+  leaderboardPlaceholder: '3-5 harf',
+  leaderboardEmpty: 'Henüz kayıtlı seri yok.',
+  leaderboardTitle: 'Sonsuz Seriler',
+  leaderboardYou: 'Sen',
 };
 
 export function getStrings(lang: SupportedLang): Strings {

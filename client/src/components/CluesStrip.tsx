@@ -15,9 +15,14 @@ import {
 interface CluesStripProps {
   clues: CluePayload[];
   lang: SupportedLang;
+  disableCopy?: boolean;
 }
 
-export const CluesStrip: React.FC<CluesStripProps> = ({ clues, lang }) => {
+export const CluesStrip: React.FC<CluesStripProps> = ({
+  clues,
+  lang,
+  disableCopy = false,
+}) => {
   const t = getStrings(lang);
   const [selectedClueIndex, setSelectedClueIndex] = useState<number | null>(null);
 
@@ -157,7 +162,11 @@ export const CluesStrip: React.FC<CluesStripProps> = ({ clues, lang }) => {
                   <span>·</span>
                   <span>{formatReviewDate(activeClue.review.timestampCreated, lang)}</span>
                 </div>
-                <p className="m-0 font-serif-review text-[18px] leading-[1.5] text-[#e6edf3] whitespace-pre-line">
+                <p
+                  className={`m-0 font-serif-review text-[18px] leading-[1.5] text-[#e6edf3] whitespace-pre-line ${
+                    disableCopy ? 'select-none' : ''
+                  }`}
+                >
                   {activeClue.review.segments.map((seg, idx) => {
                     if (seg.type === 'text') {
                       return <React.Fragment key={idx}>{seg.value}</React.Fragment>;

@@ -8,6 +8,7 @@ import { config } from './config.js';
 import { bootstrapDatabase } from './db/bootstrapDb.js';
 import { getDatabase, type DbContext } from './db/index.js';
 import { GameService } from './services/gameService.js';
+import type { LeaderboardStore } from './services/leaderboardStore.js';
 import { syncCuratedGamesCatalog } from './services/seederService.js';
 import { runDailySync } from './services/dailySyncService.js';
 import { registerApiRoutes } from './routes/api.js';
@@ -17,6 +18,7 @@ export async function buildApp(options?: {
   screenshotCacheDir?: string;
   serveStatic?: boolean;
   corsOrigins?: string[];
+  leaderboardStore?: LeaderboardStore;
 }): Promise<{ app: FastifyInstance; gameService: GameService }> {
   const dbCtx = options?.dbContext ?? getDatabase();
   syncCuratedGamesCatalog(dbCtx.db);
@@ -46,7 +48,7 @@ export async function buildApp(options?: {
     credentials: true,
   });
 
-  const gameService = new GameService(dbCtx.db);
+  const gameService = new GameService(dbCtx.db, options?.leaderboardStore);
   registerApiRoutes(app, gameService, options?.screenshotCacheDir);
 
   const shouldServeStatic = options?.serveStatic ?? fs.existsSync(config.clientDistDir);

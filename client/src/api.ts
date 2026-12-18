@@ -3,6 +3,8 @@ import type {
   DailyResponse,
   EndlessResponse,
   GuessResponse,
+  LeaderboardResponse,
+  LeaderboardScope,
   SearchGameItem,
   SupportedLang,
 } from './types';
@@ -134,6 +136,9 @@ export async function fetchEndless(lang: SupportedLang): Promise<EndlessResponse
   }
   const data = (await res.json()) as EndlessResponse;
   saveSessionId(data.sessionId);
+  if (Array.isArray(data.clues)) {
+    data.clues = data.clues.map(normalizeClue);
+  }
   return data;
 }
 
@@ -205,4 +210,42 @@ export async function reportReview(params: {
     body: JSON.stringify(params),
   });
   return res.ok;
+}
+
+export async function fetchLeaderboard(
+  scope: LeaderboardScope,
+  activeLang: SupportedLang
+): Promise<LeaderboardResponse> {
+  const qs = new URLSearchParams({ lang: scope, activeLang });
+  const res = await fetchWithRetry(
+    apiUrl(`/api/leaderboard?${qs.toString()}`),
+    {
+      headers: buildHeaders(),
+    },
+    1
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: 'Leaderboard unavailable' }));
+    throw new Error(err.error || `HTTP ${res.status}`);
+  }
+  const data = (await res.json()) as LeaderboardResponse;
+  saveSessionId(data.sessionId);
+  return data;
+}
+
+export async function updateNickname(params: {
+  nickname: string;
+  scope: LeaderboardScope;
+  activeLang: SupportedLang;
+}): Promise<{ nickname: string; leaderboard: LeaderboardResponse }> {
+  const res = await fetch(apiUrl('/api/leaderboard/nickname'), {
+    method: 'POST',
+    headers: buildHeaders(true),
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({ error: 'Failed to save nickname' }));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data as { nickname: string; leaderboard: LeaderboardResponse };
 }

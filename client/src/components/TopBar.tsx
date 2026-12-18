@@ -1,7 +1,7 @@
 import React from 'react';
 import type { GameMode, RoundPlayState, SupportedLang } from '../types';
 import { getStrings } from '../i18n';
-import { StatsIcon } from './Icons';
+import { ListRanksIcon, StatsIcon } from './Icons';
 
 interface TopBarProps {
   mode: GameMode;
@@ -13,6 +13,7 @@ interface TopBarProps {
   onModeChange: (mode: GameMode) => void;
   onLangChange: (lang: SupportedLang) => void;
   onSelectDailyRound: (index: number) => void;
+  onOpenLeaderboard: () => void;
   onOpenStats: () => void;
 }
 
@@ -26,6 +27,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onModeChange,
   onLangChange,
   onSelectDailyRound,
+  onOpenLeaderboard,
   onOpenStats,
 }) => {
   const t = getStrings(lang);
@@ -146,6 +148,16 @@ export const TopBar: React.FC<TopBarProps> = ({
               {t.streakShort(endlessStreak)}
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            aria-label={t.leaderboardTitle}
+            title={t.leaderboardTitle}
+            className="min-[1150px]:hidden w-8 h-8 flex items-center justify-center rounded-[2px] border border-[#2a475e] bg-[#213042] text-[#8f98a0] hover:text-[#e6edf3] hover:border-[#66c0f4] transition-colors"
+          >
+            <ListRanksIcon />
+          </button>
 
           <button
             type="button"

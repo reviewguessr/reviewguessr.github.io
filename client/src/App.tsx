@@ -2,12 +2,24 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type {
   DailyResponse,
   EndlessResponse,
+  EndlessStreakInfo,
   GameMode,
+  LeaderboardResponse,
+  LeaderboardScope,
   RoundPlayState,
   SearchGameItem,
   SupportedLang,
 } from './types';
-import { apiUrl, fetchCluesUpTo, fetchDaily, fetchEndless, reportReview, submitGuess } from './api';
+import {
+  apiUrl,
+  fetchCluesUpTo,
+  fetchDaily,
+  fetchEndless,
+  fetchLeaderboard,
+  reportReview,
+  submitGuess,
+  updateNickname,
+} from './api';
 import { getStrings } from './i18n';
 import {
   getInitialLang,
@@ -26,6 +38,8 @@ import { GuessInput } from './components/GuessInput';
 import { RoundReveal } from './components/RoundReveal';
 import { DailySummary } from './components/DailySummary';
 import { StatsModal } from './components/StatsModal';
+import { PrivacyModal } from './components/PrivacyModal';
+import { LeaderboardContent, LeaderboardModal } from './components/LeaderboardPanel';
 
 const MAX_ATTEMPTS = 5;
 
@@ -51,12 +65,23 @@ export const App: React.FC = () => {
 
   const [endlessData, setEndlessData] = useState<EndlessResponse | null>(null);
   const [endlessRoundState, setEndlessRoundState] = useState<RoundPlayState>(createEmptyRoundState);
+  const [serverEndlessStreak, setServerEndlessStreak] = useState<EndlessStreakInfo>({
+    current: 0,
+    best: 0,
+  });
+
+  // Leaderboard state
+  const [lbScope, setLbScope] = useState<LeaderboardScope>('all');
+  const [lbData, setLbData] = useState<LeaderboardResponse | null>(null);
+  const [lbLoading, setLbLoading] = useState(false);
+  const [lbModalOpen, setLbModalOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [slowLoading, setSlowLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const [stats, setStats] = useState<PlayerStats>(() => loadStats());
 
   const t = getStrings(lang);
@@ -71,6 +96,30 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [loading]);
 
+  const refreshLeaderboard = useCallback(
+    async (scope: LeaderboardScope, activeLang: SupportedLang) => {
+      setLbLoading(true);
+      try {
+        const snap = await fetchLeaderboard(scope, activeLang);
+        setLbData(snap);
+        setServerEndlessStreak((prev) => ({
+          current: snap.me.currentStreak,
+          best: Math.max(prev.best, snap.me.bestStreak),
+        }));
+      } catch {
+        // Non-blocking: leaderboard failure should not disrupt gameplay
+      } finally {
+        setLbLoading(false);
+      }
+    },
+    []
+  );
+
+  // Refresh leaderboard on mount and whenever scope or active language changes
+  useEffect(() => {
+    void refreshLeaderboard(lbScope, lang);
+  }, [lbScope, lang, refreshLeaderboard]);
+
   // Load Daily Challenge whenever lang changes or returning to daily
   const loadDailyMode = useCallback(async (targetLang: SupportedLang) => {
     setLoading(true);
@@ -81,7 +130,6 @@ export const App: React.FC = () => {
 
       const saved = loadDailyProgress(data.challengeDate, targetLang);
       if (saved) {
-        // Hydrate any unlocked clues for in-progress rounds so Clue 3 imageUrl uses fresh token
         const hydratedRounds: Record<number, RoundPlayState> = { ...saved.rounds };
         for (let i = 0; i < data.rounds.length; i++) {
           const st = hydratedRounds[i];
@@ -89,7 +137,6 @@ export const App: React.FC = () => {
             const freshClues = await fetchCluesUpTo(data.rounds[i].roundToken, st.attempts);
             hydratedRounds[i] = { ...st, clues: freshClues };
           } else if (st && st.clues.length > 0) {
-            // Ensure clue 3 URL points to current session's valid token with API_BASE
             hydratedRounds[i] = {
               ...st,
               clues: st.clues.map((c) =>
@@ -126,7 +173,18 @@ export const App: React.FC = () => {
     try {
       const data = await fetchEndless(targetLang);
       setEndlessData(data);
-      setEndlessRoundState(createEmptyRoundState());
+      // Hydrate exact server-authoritative round state (anti-reroll lock preserves attempts/clues on F5)
+      setEndlessRoundState({
+        status: 'playing',
+        attempts: data.attempts ?? 0,
+        wrongGuesses: data.wrongGuesses ?? [],
+        clues: data.clues ?? [],
+        reveal: null,
+        reported: false,
+      });
+      if (data.endlessStreak) {
+        setServerEndlessStreak(data.endlessStreak);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load Endless round');
     } finally {
@@ -166,6 +224,11 @@ export const App: React.FC = () => {
     setMode(nextMode);
   };
 
+  const handleSaveNickname = async (nickname: string) => {
+    const res = await updateNickname({ nickname, scope: lbScope, activeLang: lang });
+    setLbData(res.leaderboard);
+  };
+
   const activeRound =
     mode === 'daily' ? dailyData?.rounds[dailyRoundIndex] ?? null : endlessData;
 
@@ -181,7 +244,6 @@ export const App: React.FC = () => {
         const next = updater(curr);
         const updatedAll = { ...prev, [dailyRoundIndex]: next };
 
-        // Check if all 5 daily rounds are now finished -> record completion stats
         if (dailyData && next.status !== 'playing') {
           const total = dailyData.rounds.length;
           const allDone = Array.from({ length: total }, (_, idx) => updatedAll[idx]).every(
@@ -221,12 +283,18 @@ export const App: React.FC = () => {
         attemptNumber: nextAttempt,
       });
 
+      if (mode === 'endless' && res.endlessStreak) {
+        setServerEndlessStreak(res.endlessStreak);
+      }
+
       updateActiveRoundState((prev) => {
+        const usedAttempts = res.attemptNumber ?? nextAttempt;
+
         if (res.status === 'won') {
           return {
             ...prev,
             status: 'won',
-            attempts: nextAttempt,
+            attempts: usedAttempts,
             reveal: res.reveal ?? null,
           };
         }
@@ -239,7 +307,7 @@ export const App: React.FC = () => {
           return {
             ...prev,
             status: 'lost',
-            attempts: nextAttempt,
+            attempts: usedAttempts,
             wrongGuesses: [...prev.wrongGuesses, wrongEntry],
             reveal: res.reveal ?? null,
           };
@@ -252,11 +320,16 @@ export const App: React.FC = () => {
 
         return {
           ...prev,
-          attempts: nextAttempt,
+          attempts: usedAttempts,
           wrongGuesses: [...prev.wrongGuesses, wrongEntry],
           clues: nextClues,
         };
       });
+
+      // Immediately refresh leaderboard when an Endless round ends (win or loss updates current/best/rank)
+      if (mode === 'endless' && (res.status === 'won' || res.status === 'lost')) {
+        void refreshLeaderboard(lbScope, lang);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to submit guess');
     } finally {
@@ -298,6 +371,8 @@ export const App: React.FC = () => {
   const isLastDailyRound =
     mode === 'daily' && dailyData !== null && dailyRoundIndex === dailyData.rounds.length - 1;
 
+  const antiCopyActive = mode === 'endless' && activeState.status === 'playing';
+
   return (
     <div className="min-h-dvh flex flex-col bg-[#171a21] text-[#e6edf3]">
       <TopBar
@@ -306,133 +381,192 @@ export const App: React.FC = () => {
         challengeNumber={dailyData?.challengeNumber ?? null}
         currentRoundIndex={dailyRoundIndex}
         dailyRoundStates={dailyRounds}
-        endlessStreak={stats.endlessCurrentStreak}
+        endlessStreak={serverEndlessStreak.current}
         onModeChange={handleModeChange}
         onLangChange={handleLangChange}
         onSelectDailyRound={handleSelectDailyRound}
+        onOpenLeaderboard={() => {
+          setLbModalOpen(true);
+          void refreshLeaderboard(lbScope, lang);
+        }}
         onOpenStats={() => setStatsOpen(true)}
       />
 
-      <main className="flex-1 w-full max-w-[680px] mx-auto px-3 sm:px-4 py-5 sm:py-7 flex flex-col gap-4">
-        {/* Mobile-only compact round pips or endless streak row */}
-        <div className="flex sm:hidden items-center justify-between">
-          {mode === 'daily' ? (
-            <div className="flex items-center gap-1.5">
-              {[0, 1, 2, 3, 4].map((idx) => {
-                const st = dailyRounds[idx]?.status ?? 'playing';
-                const isActive = idx === dailyRoundIndex && !showDailySummary;
-                let cls = 'bg-[#1b2838] text-[#8f98a0] border-[#2a475e]';
-                if (st === 'won') cls = 'bg-[#a4d007] text-[#171a21] border-[#a4d007] font-semibold';
-                else if (st === 'lost') cls = 'bg-[#c94a4a] text-[#e6edf3] border-[#c94a4a] font-semibold';
-                else if (isActive) cls = 'bg-[#213042] text-[#66c0f4] border-[#66c0f4] font-semibold';
+      {/* Centered 680px game column with quiet 230px right-hand archival rail on >=1150px */}
+      <div className="flex-1 w-full max-w-[1220px] mx-auto px-3 sm:px-4 py-5 sm:py-7 min-[1150px]:grid min-[1150px]:grid-cols-[1fr_680px_230px] min-[1240px]:grid-cols-[230px_680px_230px] min-[1150px]:justify-center min-[1150px]:items-start min-[1150px]:gap-5 min-[1240px]:gap-6">
+        {/* Left balance spacer on >=1150px to keep 680px game column centered */}
+        <div className="hidden min-[1150px]:block" aria-hidden="true" />
 
-                return (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => handleSelectDailyRound(idx)}
-                    className={`w-[24px] h-[24px] rounded-[2px] border font-mono-meta text-[11px] flex items-center justify-center ${cls}`}
-                  >
-                    {idx + 1}
-                  </button>
-                );
-              })}
+        <main className="w-full max-w-[680px] mx-auto min-[1150px]:mx-0 flex flex-col gap-4">
+          {/* Mobile-only compact round pips or endless streak row */}
+          <div className="flex sm:hidden items-center justify-between">
+            {mode === 'daily' ? (
+              <div className="flex items-center gap-1.5">
+                {[0, 1, 2, 3, 4].map((idx) => {
+                  const st = dailyRounds[idx]?.status ?? 'playing';
+                  const isActive = idx === dailyRoundIndex && !showDailySummary;
+                  let cls = 'bg-[#1b2838] text-[#8f98a0] border-[#2a475e]';
+                  if (st === 'won') cls = 'bg-[#a4d007] text-[#171a21] border-[#a4d007] font-semibold';
+                  else if (st === 'lost') cls = 'bg-[#c94a4a] text-[#e6edf3] border-[#c94a4a] font-semibold';
+                  else if (isActive) cls = 'bg-[#213042] text-[#66c0f4] border-[#66c0f4] font-semibold';
+
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => handleSelectDailyRound(idx)}
+                      className={`w-[24px] h-[24px] rounded-[2px] border font-mono-meta text-[11px] flex items-center justify-center ${cls}`}
+                    >
+                      {idx + 1}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="font-mono-meta text-[12px] text-[#8f98a0]">
+                {t.streakShort(serverEndlessStreak.current)}
+              </span>
+            )}
+
+            {mode === 'daily' && dailyData && (
+              <span className="font-mono-meta text-[11px] text-[#8f98a0]">
+                #{dailyData.challengeNumber} · {dailyData.challengeDate}
+              </span>
+            )}
+          </div>
+
+          {loading ? (
+            <div className="bg-[#1b2838] border border-[#2a475e] rounded-[4px] px-5 py-12 text-center font-mono-meta text-[13px] text-[#8f98a0]">
+              {slowLoading ? t.wakingServer : t.loading}
             </div>
-          ) : (
-            <span className="font-mono-meta text-[12px] text-[#8f98a0]">
-              {t.streakShort(stats.endlessCurrentStreak)}
-            </span>
-          )}
+          ) : error && !activeRound ? (
+            <div className="bg-[#1b2838] border border-[#2a475e] rounded-[4px] px-5 py-8 text-center space-y-3">
+              <p className="m-0 text-[14px] text-[#c94a4a] font-mono-meta">{error}</p>
+              <button
+                type="button"
+                onClick={() =>
+                  mode === 'daily' ? void loadDailyMode(lang) : void loadNextEndlessRound(lang)
+                }
+                className="h-9 px-4 rounded-[2px] bg-[#213042] border border-[#2a475e] text-[13px] text-[#e6edf3] hover:border-[#66c0f4]"
+              >
+                {t.retry}
+              </button>
+            </div>
+          ) : mode === 'daily' && showDailySummary && dailyData ? (
+            <DailySummary
+              challengeNumber={dailyData.challengeNumber}
+              lang={lang}
+              rounds={dailyRounds}
+              stats={stats}
+              onReviewRound={(idx) => {
+                setShowDailySummary(false);
+                setDailyRoundIndex(idx);
+              }}
+              onPlayEndless={() => setMode('endless')}
+            />
+          ) : activeRound ? (
+            <>
+              {activeState.status === 'playing' ? (
+                <>
+                  <ReviewEvidence
+                    review={activeRound.review}
+                    lang={lang}
+                    attemptLabel={t.attemptCounter(activeState.attempts + 1, MAX_ATTEMPTS)}
+                    disableCopy={antiCopyActive}
+                  />
 
-          {mode === 'daily' && dailyData && (
-            <span className="font-mono-meta text-[11px] text-[#8f98a0]">
-              #{dailyData.challengeNumber} · {dailyData.challengeDate}
-            </span>
-          )}
-        </div>
+                  <CluesStrip
+                    clues={activeState.clues}
+                    lang={lang}
+                    disableCopy={antiCopyActive}
+                  />
 
-        {loading ? (
-          <div className="bg-[#1b2838] border border-[#2a475e] rounded-[4px] px-5 py-12 text-center font-mono-meta text-[13px] text-[#8f98a0]">
-            {slowLoading ? t.wakingServer : t.loading}
-          </div>
-        ) : error && !activeRound ? (
-          <div className="bg-[#1b2838] border border-[#2a475e] rounded-[4px] px-5 py-8 text-center space-y-3">
-            <p className="m-0 text-[14px] text-[#c94a4a] font-mono-meta">{error}</p>
-            <button
-              type="button"
-              onClick={() =>
-                mode === 'daily' ? void loadDailyMode(lang) : void loadNextEndlessRound(lang)
-              }
-              className="h-9 px-4 rounded-[2px] bg-[#213042] border border-[#2a475e] text-[13px] text-[#e6edf3] hover:border-[#66c0f4]"
-            >
-              {t.retry}
-            </button>
-          </div>
-        ) : mode === 'daily' && showDailySummary && dailyData ? (
-          <DailySummary
-            challengeNumber={dailyData.challengeNumber}
-            lang={lang}
-            rounds={dailyRounds}
-            stats={stats}
-            onReviewRound={(idx) => {
-              setShowDailySummary(false);
-              setDailyRoundIndex(idx);
-            }}
-            onPlayEndless={() => setMode('endless')}
-          />
-        ) : activeRound ? (
-          <>
-            {activeState.status === 'playing' ? (
-              <>
-                <ReviewEvidence
-                  review={activeRound.review}
+                  <GuessInput
+                    lang={lang}
+                    attemptsUsed={activeState.attempts}
+                    maxAttempts={MAX_ATTEMPTS}
+                    wrongGuesses={activeState.wrongGuesses}
+                    submitting={submitting}
+                    onGuess={(g) => void handleGuessOrSkip(g)}
+                    onSkip={() => void handleGuessOrSkip(undefined)}
+                  />
+
+                  {error && (
+                    <p className="m-0 text-[12px] font-mono-meta text-[#c94a4a]">{error}</p>
+                  )}
+                </>
+              ) : activeState.reveal ? (
+                <RoundReveal
+                  mode={mode}
                   lang={lang}
-                  attemptLabel={t.attemptCounter(activeState.attempts + 1, MAX_ATTEMPTS)}
-                />
-
-                <CluesStrip clues={activeState.clues} lang={lang} />
-
-                <GuessInput
-                  lang={lang}
+                  won={activeState.status === 'won'}
                   attemptsUsed={activeState.attempts}
                   maxAttempts={MAX_ATTEMPTS}
-                  wrongGuesses={activeState.wrongGuesses}
-                  submitting={submitting}
-                  onGuess={(g) => void handleGuessOrSkip(g)}
-                  onSkip={() => void handleGuessOrSkip(undefined)}
+                  reveal={activeState.reveal}
+                  isLastDailyRound={isLastDailyRound}
+                  reported={activeState.reported}
+                  onReport={() => void handleReport()}
+                  onNext={handleNext}
                 />
+              ) : null}
+            </>
+          ) : null}
+        </main>
 
-                {error && (
-                  <p className="m-0 text-[12px] font-mono-meta text-[#c94a4a]">{error}</p>
-                )}
-              </>
-            ) : activeState.reveal ? (
-              <RoundReveal
-                mode={mode}
-                lang={lang}
-                won={activeState.status === 'won'}
-                attemptsUsed={activeState.attempts}
-                maxAttempts={MAX_ATTEMPTS}
-                reveal={activeState.reveal}
-                isLastDailyRound={isLastDailyRound}
-                reported={activeState.reported}
-                onReport={() => void handleReport()}
-                onNext={handleNext}
-              />
-            ) : null}
-          </>
-        ) : null}
-      </main>
+        {/* Quiet 230px right-hand archival rail (>=1150px) */}
+        <aside
+          aria-label={t.leaderboardTitle}
+          className="hidden min-[1150px]:block w-[230px] shrink-0"
+        >
+          <LeaderboardContent
+            lang={lang}
+            scope={lbScope}
+            data={lbData}
+            loading={lbLoading}
+            onScopeChange={setLbScope}
+            onSaveNickname={handleSaveNickname}
+          />
+        </aside>
+      </div>
 
       <footer className="w-full py-4 px-4 text-center">
-        <p className="m-0 text-[12px] text-[#8f98a0]">{t.footer}</p>
+        <p className="m-0 text-[12px] text-[#8f98a0] sm:whitespace-nowrap">
+          <span>{t.footer}</span>
+          <span className="mx-1.5" aria-hidden="true">
+            ·
+          </span>
+          <button
+            type="button"
+            onClick={() => setPrivacyOpen(true)}
+            className="text-[12px] text-[#8f98a0] hover:text-[#66c0f4] underline-offset-2 hover:underline bg-transparent border-0 p-0 transition-colors"
+          >
+            {t.footerPrivacyLink}
+          </button>
+        </p>
       </footer>
+
+      <LeaderboardModal
+        open={lbModalOpen}
+        onClose={() => setLbModalOpen(false)}
+        lang={lang}
+        scope={lbScope}
+        data={lbData}
+        loading={lbLoading}
+        onScopeChange={setLbScope}
+        onSaveNickname={handleSaveNickname}
+      />
 
       <StatsModal
         open={statsOpen}
         lang={lang}
         stats={stats}
         onClose={() => setStatsOpen(false)}
+      />
+
+      <PrivacyModal
+        open={privacyOpen}
+        lang={lang}
+        onClose={() => setPrivacyOpen(false)}
       />
     </div>
   );

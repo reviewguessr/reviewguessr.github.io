@@ -16,6 +16,14 @@ import { getLivePlayerCount } from '../lib/steamClient.js';
 import { searchGames, type SearchableGame, type SearchResultItem } from '../lib/fuzzySearch.js';
 import type { RedactedSegment } from '../lib/redactor.js';
 import type { SupportedLang } from '../lib/reviewFilter.js';
+import { validateNickname } from '../lib/nickname.js';
+import {
+  createLeaderboardStore,
+  type ActiveEndlessRound,
+  type LeaderboardScope,
+  type LeaderboardSnapshot,
+  type LeaderboardStore,
+} from './leaderboardStore.js';
 
 export const MAX_ATTEMPTS = 5;
 export const DAILY_ROUNDS_COUNT = 5;
@@ -118,11 +126,17 @@ function toClientReview(row: ReviewRow): ClientReviewSnippet {
 
 export class GameService {
   private readonly db: AppDb;
+  private readonly leaderboardStore: LeaderboardStore;
   private searchCache: SearchableGame[] | null = null;
   private searchCacheAt = 0;
 
-  constructor(db: AppDb) {
+  constructor(db: AppDb, leaderboardStore?: LeaderboardStore) {
     this.db = db;
+    this.leaderboardStore = leaderboardStore ?? createLeaderboardStore(db);
+  }
+
+  get leaderboardBackend(): 'upstash' | 'sqlite' {
+    return this.leaderboardStore.backend;
   }
 
   invalidateSearchCache(): void {
@@ -425,19 +439,66 @@ export class GameService {
   }
 
   /**
-   * Serves next Endless Mode round using per-session deck anti-repetition:
-   * 1. Exclude all review_ids already in session_history for that session + language.
-   * 2. Exclude appids seen in the user's last 30 rounds.
-   * 3. If exhausted, automatically recycle the oldest 50% of session_history for that language.
+   * Serves the server-authoritative Endless Mode round with anti-reroll lock & deck anti-repetition:
+   * - If an unfinished Endless round already exists for (sessionId, lang), returns the EXACT same
+   *   active round with its already-used guesses & clues (prevents F5 rerolling).
+   * - Only deals a new round after the active round is won or lost.
    */
-  getNextEndlessRound(lang: SupportedLang, sessionId: string): {
+  async getNextEndlessRound(
+    lang: SupportedLang,
+    sessionId: string
+  ): Promise<{
     mode: 'endless';
     lang: SupportedLang;
     sessionId: string;
     roundToken: string;
     review: ClientReviewSnippet;
     recycledHistory: boolean;
-  } | null {
+    restored: boolean;
+    attempts: number;
+    wrongGuesses: Array<{ appid: number | null; name: string }>;
+    clues: CluePayload[];
+    endlessStreak: { current: number; best: number };
+  } | null> {
+    const session = await this.leaderboardStore.getSession(sessionId, lang);
+
+    // Anti-reroll lock: return the exact unfinished round if one exists
+    if (session.activeRound && !session.activeRound.finished) {
+      const existingRev = this.db
+        .select()
+        .from(reviews)
+        .where(eq(reviews.id, session.activeRound.reviewId))
+        .get();
+
+      if (existingRev) {
+        const payload = decryptRoundToken(session.activeRound.roundToken);
+        const hydratedClues: CluePayload[] = [];
+        if (payload) {
+          const clueCount = Math.min(4, Math.max(0, session.activeRound.attempts));
+          for (let i = 1; i <= clueCount; i++) {
+            const c = await this.buildClue(payload, session.activeRound.roundToken, i);
+            if (c) hydratedClues.push(c);
+          }
+        }
+        return {
+          mode: 'endless',
+          lang,
+          sessionId,
+          roundToken: session.activeRound.roundToken,
+          review: toClientReview(existingRev),
+          recycledHistory: false,
+          restored: true,
+          attempts: session.activeRound.attempts,
+          wrongGuesses: session.activeRound.wrongGuesses,
+          clues: hydratedClues,
+          endlessStreak: {
+            current: session.currentStreak,
+            best: session.bestStreak,
+          },
+        };
+      }
+    }
+
     const allRawActiveReviews = this.db
       .select()
       .from(reviews)
@@ -473,12 +534,10 @@ export class GameService {
         histRows.slice(0, ENDLESS_GAME_COOLDOWN_ROUNDS).map((h) => h.appid)
       );
 
-      // Step 1 & 2: unseen reviews from games not in last 30 rounds
       let eligible = allActiveReviews.filter(
         (r) => !seenReviewIds.has(r.id) && !recentAppIds.has(r.appid)
       );
 
-      // Relax 30-game window ONLY if total unique games in DB <= 30 and we still have unseen reviews
       if (eligible.length === 0) {
         const distinctGames = new Set(allActiveReviews.map((r) => r.appid)).size;
         const adaptiveWindow = Math.max(0, Math.min(ENDLESS_GAME_COOLDOWN_ROUNDS, distinctGames - 1));
@@ -492,7 +551,6 @@ export class GameService {
         return null;
       }
 
-      // Group eligible reviews by appid so every game has equal probability (not skewed by review count)
       const byGame = new Map<number, ReviewRow[]>();
       for (const r of eligible) {
         const list = byGame.get(r.appid) ?? [];
@@ -509,10 +567,8 @@ export class GameService {
 
     let selected = pickCandidate(history);
 
-    // Step 3: Exhausted all unseen reviews -> automatically recycle oldest 50% of session history
     if (!selected && history.length > 0) {
       const recycleCount = Math.max(1, Math.ceil(history.length * 0.5));
-      // history is sorted desc(createdAt), so oldest entries are at the tail
       const oldestEntries = history.slice(history.length - recycleCount);
       const idsToDelete = oldestEntries.map((h) => h.id);
       this.db.delete(sessionHistory).where(inArray(sessionHistory.id, idsToDelete)).run();
@@ -522,12 +578,10 @@ export class GameService {
       selected = pickCandidate(history);
     }
 
-    // Ultimate fallback if DB only has 1 review total
     if (!selected) {
       selected = allActiveReviews[crypto.randomInt(allActiveReviews.length)];
     }
 
-    // Find a distinct Clue 4 review for the same game
     const clueReview =
       allActiveReviews
         .filter((r) => r.appid === selected.appid && r.id !== selected.id)
@@ -536,7 +590,6 @@ export class GameService {
       allActiveReviews.find((r) => r.appid === selected.appid && r.id !== selected.id) ??
       null;
 
-    // Record in session_history
     this.db
       .insert(sessionHistory)
       .values({
@@ -548,6 +601,7 @@ export class GameService {
       })
       .run();
 
+    const nowMs = Date.now();
     const token = encryptRoundToken({
       mode: 'endless',
       lang,
@@ -555,7 +609,25 @@ export class GameService {
       reviewId: selected.id,
       clueReviewId: clueReview?.id ?? null,
       sessionId,
-      iat: Date.now(),
+      iat: nowMs,
+    });
+
+    const activeRound: ActiveEndlessRound = {
+      roundToken: token,
+      reviewId: selected.id,
+      appid: selected.appid,
+      clueReviewId: clueReview?.id ?? null,
+      attempts: 0,
+      wrongGuesses: [],
+      finished: false,
+      status: 'playing',
+      createdAt: nowMs,
+    };
+
+    await this.leaderboardStore.saveSession(sessionId, lang, {
+      ...session,
+      activeRound,
+      updatedAt: session.updatedAt || nowMs,
     });
 
     return {
@@ -565,6 +637,14 @@ export class GameService {
       roundToken: token,
       review: toClientReview(selected),
       recycledHistory,
+      restored: false,
+      attempts: 0,
+      wrongGuesses: [],
+      clues: [],
+      endlessStreak: {
+        current: session.currentStreak,
+        best: session.bestStreak,
+      },
     };
   }
 
@@ -669,6 +749,7 @@ export class GameService {
     guessedAppId?: number;
     skip?: boolean;
     attemptNumber: number;
+    sessionId?: string;
   }): Promise<
     | { error: string; statusCode: number }
     | {
@@ -677,6 +758,7 @@ export class GameService {
         guessedGame?: { appid: number; name: string };
         unlockedClue?: CluePayload | null;
         reveal?: RevealPayload;
+        endlessStreak?: { current: number; best: number };
       }
   > {
     const payload = decryptRoundToken(params.roundToken);
@@ -684,16 +766,137 @@ export class GameService {
       return { error: 'Invalid or expired round token', statusCode: 400 };
     }
 
-    const attemptNumber = Math.max(1, Math.min(MAX_ATTEMPTS, Math.floor(params.attemptNumber || 1)));
     const isSkip = Boolean(params.skip);
+    if (!isSkip && (typeof params.guessedAppId !== 'number' || !Number.isInteger(params.guessedAppId))) {
+      return { error: 'guessedAppId is required when not skipping', statusCode: 400 };
+    }
 
-    let guessedGame: { appid: number; name: string } | undefined;
-
-    if (!isSkip) {
-      if (typeof params.guessedAppId !== 'number' || !Number.isInteger(params.guessedAppId)) {
-        return { error: 'guessedAppId is required when not skipping', statusCode: 400 };
+    // Server-authoritative Endless Mode validation (anti-reroll, anti-replay, server streak)
+    if (payload.mode === 'endless') {
+      const sid = payload.sessionId || params.sessionId;
+      if (!sid) {
+        return { error: 'Session required for Endless mode', statusCode: 400 };
+      }
+      if (params.sessionId && payload.sessionId && params.sessionId !== payload.sessionId) {
+        return { error: 'Round token does not belong to this session', statusCode: 403 };
       }
 
+      const session = await this.leaderboardStore.getSession(sid, payload.lang);
+      const active = session.activeRound;
+
+      if (!active || active.roundToken !== params.roundToken) {
+        return { error: 'Round is no longer active', statusCode: 409 };
+      }
+      if (active.finished) {
+        return { error: 'Round already finished', statusCode: 409 };
+      }
+
+      let guessedGame: { appid: number; name: string } | undefined;
+      if (!isSkip && typeof params.guessedAppId === 'number') {
+        const found = this.getGameByAppId(params.guessedAppId);
+        if (found) {
+          guessedGame = { appid: found.appid, name: found.name };
+        }
+      }
+
+      const attemptNumber = active.attempts + 1;
+      const nowMs = Date.now();
+
+      // WIN
+      if (!isSkip && params.guessedAppId === payload.appid) {
+        const reveal = await this.buildReveal(payload);
+        if (!reveal) return { error: 'Round data unavailable', statusCode: 404 };
+
+        const nextCurrent = session.currentStreak + 1;
+        const nextBest = Math.max(session.bestStreak, nextCurrent);
+        const updatedActive: ActiveEndlessRound = {
+          ...active,
+          attempts: attemptNumber,
+          finished: true,
+          status: 'won',
+        };
+
+        await this.leaderboardStore.saveSession(sid, payload.lang, {
+          activeRound: updatedActive,
+          currentStreak: nextCurrent,
+          bestStreak: nextBest,
+          updatedAt: nowMs,
+        });
+
+        if (nextBest > session.bestStreak) {
+          await this.leaderboardStore.recordVerifiedBestStreak(sid, payload.lang, nextBest, nowMs);
+        }
+
+        return {
+          status: 'won',
+          attemptNumber,
+          guessedGame,
+          reveal,
+          endlessStreak: { current: nextCurrent, best: nextBest },
+        };
+      }
+
+      const wrongEntry = guessedGame
+        ? { appid: guessedGame.appid, name: guessedGame.name }
+        : { appid: null, name: payload.lang === 'tr' ? 'Pas' : 'Skipped' };
+
+      // LOSS (5th attempt failed)
+      if (attemptNumber >= MAX_ATTEMPTS) {
+        const reveal = await this.buildReveal(payload);
+        if (!reveal) return { error: 'Round data unavailable', statusCode: 404 };
+
+        const updatedActive: ActiveEndlessRound = {
+          ...active,
+          attempts: attemptNumber,
+          wrongGuesses: [...active.wrongGuesses, wrongEntry],
+          finished: true,
+          status: 'lost',
+        };
+
+        await this.leaderboardStore.saveSession(sid, payload.lang, {
+          activeRound: updatedActive,
+          currentStreak: 0,
+          bestStreak: session.bestStreak,
+          updatedAt: nowMs,
+        });
+
+        return {
+          status: 'lost',
+          attemptNumber,
+          guessedGame,
+          reveal,
+          endlessStreak: { current: 0, best: session.bestStreak },
+        };
+      }
+
+      // CONTINUE
+      const unlockedClue = await this.buildClue(payload, params.roundToken, attemptNumber);
+      const updatedActive: ActiveEndlessRound = {
+        ...active,
+        attempts: attemptNumber,
+        wrongGuesses: [...active.wrongGuesses, wrongEntry],
+      };
+
+      await this.leaderboardStore.saveSession(sid, payload.lang, {
+        ...session,
+        activeRound: updatedActive,
+        updatedAt: session.updatedAt || nowMs,
+      });
+
+      return {
+        status: 'continue',
+        attemptNumber,
+        guessedGame,
+        unlockedClue,
+        endlessStreak: { current: session.currentStreak, best: session.bestStreak },
+      };
+    }
+
+    // Daily Mode flow
+    const attemptNumber = Math.max(1, Math.min(MAX_ATTEMPTS, Math.floor(params.attemptNumber || 1)));
+    let guessedGame: { appid: number; name: string } | undefined;
+
+    if (!isSkip && typeof params.guessedAppId === 'number') {
       const found = this.getGameByAppId(params.guessedAppId);
       if (found) {
         guessedGame = { appid: found.appid, name: found.name };
@@ -711,7 +914,6 @@ export class GameService {
       }
     }
 
-    // Wrong guess or skip
     if (attemptNumber >= MAX_ATTEMPTS) {
       const reveal = await this.buildReveal(payload);
       if (!reveal) return { error: 'Round data unavailable', statusCode: 404 };
@@ -730,6 +932,33 @@ export class GameService {
       guessedGame,
       unlockedClue,
     };
+  }
+
+  async setPlayerNickname(
+    sessionId: string,
+    rawNickname: unknown,
+    scope: LeaderboardScope = 'all',
+    activeLang: SupportedLang = 'en'
+  ): Promise<
+    | { error: string; statusCode: number }
+    | { nickname: string; leaderboard: LeaderboardSnapshot }
+  > {
+    const check = validateNickname(rawNickname);
+    if (!check.valid || !check.nickname) {
+      return { error: check.error || 'Invalid nickname', statusCode: 400 };
+    }
+
+    await this.leaderboardStore.setNickname(sessionId, check.nickname);
+    const leaderboard = await this.leaderboardStore.getLeaderboard(scope, sessionId, activeLang, 10);
+    return { nickname: check.nickname, leaderboard };
+  }
+
+  async getLeaderboard(
+    scope: LeaderboardScope,
+    sessionId: string,
+    activeLang: SupportedLang
+  ): Promise<LeaderboardSnapshot> {
+    return this.leaderboardStore.getLeaderboard(scope, sessionId, activeLang, 10);
   }
 
   async getCluesUpTo(roundToken: string, upToClue: number): Promise<CluePayload[] | null> {

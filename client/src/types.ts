@@ -28,6 +28,11 @@ export interface DailyResponse {
   sessionId: string;
 }
 
+export interface EndlessStreakInfo {
+  current: number;
+  best: number;
+}
+
 export interface EndlessResponse {
   mode: 'endless';
   lang: SupportedLang;
@@ -35,6 +40,36 @@ export interface EndlessResponse {
   roundToken: string;
   review: ClientReviewSnippet;
   recycledHistory: boolean;
+  restored: boolean;
+  attempts: number;
+  wrongGuesses: WrongGuessEntry[];
+  clues: CluePayload[];
+  endlessStreak: EndlessStreakInfo;
+}
+
+export type LeaderboardScope = 'all' | 'tr' | 'en';
+
+export interface LeaderboardEntry {
+  rank: number;
+  nickname: string;
+  streak: number;
+  lang: SupportedLang;
+  updatedAt: number;
+  isMe: boolean;
+}
+
+export interface LeaderboardMe {
+  nickname: string | null;
+  currentStreak: number;
+  bestStreak: number;
+  rank: number | null;
+}
+
+export interface LeaderboardResponse {
+  scope: LeaderboardScope;
+  entries: LeaderboardEntry[];
+  me: LeaderboardMe;
+  sessionId?: string;
 }
 
 export type CluePayload =
@@ -74,6 +109,7 @@ export interface GuessResponse {
   guessedGame?: { appid: number; name: string };
   unlockedClue?: CluePayload | null;
   reveal?: RevealPayload;
+  endlessStreak?: EndlessStreakInfo;
 }
 
 export interface SearchGameItem {

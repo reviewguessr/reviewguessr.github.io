@@ -136,6 +136,32 @@ export const sessionHistory = sqliteTable(
   ]
 );
 
+export const endlessSessions = sqliteTable(
+  'endless_sessions',
+  {
+    sessionId: text('session_id').notNull(),
+    language: text('language').notNull(), // 'en' | 'tr'
+    activeRoundJson: text('active_round_json'),
+    currentStreak: integer('current_streak').notNull().default(0),
+    bestStreak: integer('best_streak').notNull().default(0),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('endless_sessions_sid_lang_idx').on(table.sessionId, table.language),
+  ]
+);
+
+export const leaderboardEntries = sqliteTable('leaderboard_entries', {
+  sessionId: text('session_id').primaryKey(),
+  nickname: text('nickname'),
+  bestEn: integer('best_en').notNull().default(0),
+  bestTr: integer('best_tr').notNull().default(0),
+  bestEnAt: integer('best_en_at').notNull().default(0),
+  bestTrAt: integer('best_tr_at').notNull().default(0),
+  bestAllLang: text('best_all_lang').notNull().default('en'),
+  updatedAt: integer('updated_at').notNull(),
+});
+
 export type GameRow = typeof games.$inferSelect;
 export type ReviewRow = typeof reviews.$inferSelect;
 export type DailyChallengeRow = typeof dailyChallenges.$inferSelect;

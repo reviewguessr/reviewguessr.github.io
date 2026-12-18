@@ -104,6 +104,29 @@ CREATE INDEX IF NOT EXISTS session_history_session_lang_created_idx
   ON session_history(session_id, language, created_at);
 CREATE INDEX IF NOT EXISTS session_history_session_review_idx
   ON session_history(session_id, review_id);
+
+CREATE TABLE IF NOT EXISTS endless_sessions (
+  session_id TEXT NOT NULL,
+  language TEXT NOT NULL,
+  active_round_json TEXT,
+  current_streak INTEGER NOT NULL DEFAULT 0,
+  best_streak INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS endless_sessions_sid_lang_idx
+  ON endless_sessions(session_id, language);
+
+CREATE TABLE IF NOT EXISTS leaderboard_entries (
+  session_id TEXT PRIMARY KEY,
+  nickname TEXT,
+  best_en INTEGER NOT NULL DEFAULT 0,
+  best_tr INTEGER NOT NULL DEFAULT 0,
+  best_en_at INTEGER NOT NULL DEFAULT 0,
+  best_tr_at INTEGER NOT NULL DEFAULT 0,
+  best_all_lang TEXT NOT NULL DEFAULT 'en',
+  updated_at INTEGER NOT NULL
+);
 `;
 
 /**

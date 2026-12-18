@@ -51,6 +51,8 @@ export const config = {
   clientDistDir: path.resolve(projectRoot, 'client/dist'),
   tokenSecret: process.env.ROUND_TOKEN_SECRET || process.env.TOKEN_SECRET || defaultSecret,
   corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
+  upstashRedisRestUrl: (process.env.UPSTASH_REDIS_REST_URL ?? '').trim().replace(/\/+$/, ''),
+  upstashRedisRestToken: (process.env.UPSTASH_REDIS_REST_TOKEN ?? '').trim(),
   enableDailySync,
   isRender,
   dailyEpochUtc: '2026-12-18',

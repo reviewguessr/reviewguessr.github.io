@@ -65,6 +65,29 @@ export const StatsIcon: React.FC<IconProps> = ({ className = '' }) => (
   </svg>
 );
 
+/** Crisp minimal ranked-list icon (16px, 1.5px stroke — no trophy/crown) */
+export const ListRanksIcon: React.FC<IconProps> = ({ className = '' }) => (
+  <svg
+    width="16"
+    height="16"
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.5"
+    strokeLinecap="square"
+    strokeLinejoin="miter"
+    aria-hidden="true"
+    className={className}
+  >
+    <path d="M2.5 4h1.5" />
+    <path d="M6.5 4h7" />
+    <path d="M2.5 8h1.5" />
+    <path d="M6.5 8h7" />
+    <path d="M2.5 12h1.5" />
+    <path d="M6.5 12h7" />
+  </svg>
+);
+
 export const LockIcon: React.FC<IconProps> = ({ className = '' }) => (
   <svg
     width="14"

@@ -1,14 +1,21 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { GameService } from '../services/gameService.js';
+import type { LeaderboardScope } from '../services/leaderboardStore.js';
 import { decryptRoundToken } from '../lib/roundToken.js';
 import { getBlurredClueImage } from '../services/imageService.js';
 import type { SupportedLang } from '../lib/reviewFilter.js';
+import { InMemoryRateLimiter } from '../lib/rateLimit.js';
 
 const SESSION_COOKIE_NAME = 'rg_sid';
 
 function parseLang(raw: unknown): SupportedLang {
   return raw === 'tr' ? 'tr' : 'en';
+}
+
+function parseLeaderboardScope(raw: unknown): LeaderboardScope {
+  if (raw === 'tr' || raw === 'en' || raw === 'all') return raw;
+  return 'all';
 }
 
 function getOrCreateSessionId(req: FastifyRequest, reply: FastifyReply): string {
@@ -39,9 +46,16 @@ export function registerApiRoutes(
   gameService: GameService,
   screenshotCacheDir?: string
 ): void {
+  const guessLimiter = new InMemoryRateLimiter(45, 60_000);
+  const nicknameLimiter = new InMemoryRateLimiter(10, 60_000);
+
   const healthHandler = async () => {
     const stats = gameService.getHealthStats();
-    return { status: 'ok', ...stats };
+    return {
+      status: 'ok',
+      leaderboardBackend: gameService.leaderboardBackend,
+      ...stats,
+    };
   };
 
   app.get('/health', healthHandler);
@@ -66,7 +80,7 @@ export function registerApiRoutes(
     const query = req.query as { lang?: string };
     const lang = parseLang(query.lang);
     const sid = getOrCreateSessionId(req, reply);
-    const round = gameService.getNextEndlessRound(lang, sid);
+    const round = await gameService.getNextEndlessRound(lang, sid);
 
     if (!round) {
       return reply.status(503).send({
@@ -78,6 +92,15 @@ export function registerApiRoutes(
   });
 
   app.post('/api/guess', async (req, reply) => {
+    const sid = getOrCreateSessionId(req, reply);
+    const limit = guessLimiter.check(`${req.ip}:${sid}`);
+    if (!limit.allowed) {
+      return reply
+        .status(429)
+        .header('Retry-After', String(limit.retryAfterSec))
+        .send({ error: 'Too many guesses. Slow down and try again.' });
+    }
+
     const body = (req.body ?? {}) as {
       roundToken?: string;
       guessedAppId?: number;
@@ -94,6 +117,7 @@ export function registerApiRoutes(
       guessedAppId: body.guessedAppId,
       skip: body.skip,
       attemptNumber: Number(body.attemptNumber ?? 1),
+      sessionId: sid,
     });
 
     if ('error' in result) {
@@ -154,6 +178,49 @@ export function registerApiRoutes(
 
     const results = gameService.searchCatalog(q, exclude, limit);
     return { results };
+  });
+
+  app.get('/api/leaderboard', async (req, reply) => {
+    const sid = getOrCreateSessionId(req, reply);
+    const query = req.query as { lang?: string; activeLang?: string };
+    const scope = parseLeaderboardScope(query.lang);
+    const activeLang: SupportedLang =
+      query.activeLang === 'tr' || query.activeLang === 'en'
+        ? query.activeLang
+        : scope === 'tr'
+          ? 'tr'
+          : 'en';
+
+    const snapshot = await gameService.getLeaderboard(scope, sid, activeLang);
+    return { ...snapshot, sessionId: sid };
+  });
+
+  app.post('/api/leaderboard/nickname', async (req, reply) => {
+    const sid = getOrCreateSessionId(req, reply);
+    const limit = nicknameLimiter.check(`${req.ip}:${sid}`);
+    if (!limit.allowed) {
+      return reply
+        .status(429)
+        .header('Retry-After', String(limit.retryAfterSec))
+        .send({ error: 'Too many nickname updates. Please wait a minute.' });
+    }
+
+    // Strictly extract ONLY nickname (never accept score/streak from client!)
+    const body = (req.body ?? {}) as {
+      nickname?: unknown;
+      scope?: string;
+      activeLang?: string;
+    };
+
+    const scope = parseLeaderboardScope(body.scope);
+    const activeLang = parseLang(body.activeLang);
+
+    const res = await gameService.setPlayerNickname(sid, body.nickname, scope, activeLang);
+    if ('error' in res) {
+      return reply.status(res.statusCode).send({ error: res.error });
+    }
+
+    return res;
   });
 
   app.post('/api/report', async (req, reply) => {

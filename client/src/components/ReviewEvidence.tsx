@@ -7,12 +7,14 @@ interface ReviewEvidenceProps {
   review: ClientReviewSnippet;
   lang: SupportedLang;
   attemptLabel?: string;
+  disableCopy?: boolean;
 }
 
 export const ReviewEvidence: React.FC<ReviewEvidenceProps> = ({
   review,
   lang,
   attemptLabel,
+  disableCopy = false,
 }) => {
   const t = getStrings(lang);
   const formattedHours = formatNumber(review.playtimeHours, lang);
@@ -61,7 +63,11 @@ export const ReviewEvidence: React.FC<ReviewEvidenceProps> = ({
 
       {/* Main body: Newsreader serif with solid blackout bars */}
       <div className="px-5 py-6 sm:px-6 sm:py-7">
-        <blockquote className="m-0 font-serif-review text-[20px] sm:text-[22px] leading-[1.55] text-[#e6edf3] whitespace-pre-line break-words">
+        <blockquote
+          className={`m-0 font-serif-review text-[20px] sm:text-[22px] leading-[1.55] text-[#e6edf3] whitespace-pre-line break-words ${
+            disableCopy ? 'select-none' : ''
+          }`}
+        >
           {review.segments.map((seg, i) => {
             if (seg.type === 'text') {
               return <React.Fragment key={i}>{seg.value}</React.Fragment>;
