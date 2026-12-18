@@ -17,6 +17,30 @@ import {
   runTop1000Discovery,
 } from './discoveryService.js';
 
+/**
+ * Raise this when a fix makes it worth fetching every game's all-time reviews again. The next syncs
+ * then work through all games, most popular first, `maxNewGames` per run.
+ * 2: all-time fetch used to return only the last 30 days, and nothing at all for free games.
+ */
+const SEED_VERSION = '2';
+
+/** Queues every game for a fresh all-time fetch, once per SEED_VERSION. Stored reviews stay. */
+export function queueReseedIfOutdated(db: AppDb): number {
+  const done = db.select().from(syncMeta).where(eq(syncMeta.key, 'seed_version')).get();
+  if (done?.value === SEED_VERSION) return 0;
+  const queued = db
+    .update(games)
+    .set({ lastSeededAt: null })
+    .where(sql`${games.lastSeededAt} IS NOT NULL`)
+    .run().changes;
+  const updatedAt = Date.now();
+  db.insert(syncMeta)
+    .values({ key: 'seed_version', value: SEED_VERSION, updatedAt })
+    .onConflictDoUpdate({ target: syncMeta.key, set: { value: SEED_VERSION, updatedAt } })
+    .run();
+  return queued;
+}
+
 function parseJsonArray(json: string | null | undefined): string[] {
   if (!json) return [];
   try {
@@ -44,7 +68,7 @@ async function fetchPaginatedReviews(
       language: steamLang,
       cursor,
       dayRange,
-      numPerPage: 40,
+      numPerPage: 100,
     });
     if (!res || res.reviews.length === 0) break;
 
@@ -74,7 +98,7 @@ interface CandidateReview {
   votesUp: number;
   votesFunny: number;
   qualityScore: number;
-  sourceBucket: 'all' | 'recent30' | 'recent14';
+  sourceBucket: 'alltime' | 'recent30' | 'recent14';
 }
 
 export interface SeedGameResult {
@@ -113,7 +137,7 @@ export async function seedSingleGame(
 
   // Fetch appdetails (1 req/sec rate limited) + EN/TR reviews concurrently!
   const fetchLangReviews = async (lang: SupportedLang) => {
-    const buckets: Array<{ items: SteamReviewItem[]; bucket: 'all' | 'recent30' | 'recent14' }> =
+    const buckets: Array<{ items: SteamReviewItem[]; bucket: 'alltime' | 'recent30' | 'recent14' }> =
       [];
     if (recentOnlyDayRange) {
       const recent = await fetchPaginatedReviews(
@@ -128,7 +152,7 @@ export async function seedSingleGame(
         fetchPaginatedReviews(game.appid, lang, maxPagesAll),
         fetchPaginatedReviews(game.appid, lang, maxPagesRecent, 30),
       ]);
-      buckets.push({ items: allTime, bucket: 'all' });
+      buckets.push({ items: allTime, bucket: 'alltime' });
       buckets.push({ items: recent, bucket: 'recent30' });
     }
     return buckets;
@@ -188,12 +212,13 @@ export async function seedSingleGame(
 
   const processLang = (
     lang: SupportedLang,
-    buckets: Array<{ items: SteamReviewItem[]; bucket: 'all' | 'recent30' | 'recent14' }>
+    buckets: Array<{ items: SteamReviewItem[]; bucket: 'alltime' | 'recent30' | 'recent14' }>
   ): number => {
     const existingRows = db
       .select({
         steamReviewId: reviews.steamReviewId,
         normalizedText: reviews.normalizedText,
+        sourceBucket: reviews.sourceBucket,
       })
       .from(reviews)
       .where(and(eq(reviews.appid, game.appid), eq(reviews.language, lang)))
@@ -251,7 +276,7 @@ export async function seedSingleGame(
     candidates.sort((a, b) => b.qualityScore - a.qualityScore);
     const maxToInsert = recentOnlyDayRange
       ? 10
-      : Math.max(0, targetPerLang - existingRows.length);
+      : Math.max(0, targetPerLang - existingRows.filter((r) => r.sourceBucket === 'alltime').length);
 
     let inserted = 0;
     for (const cand of candidates) {
@@ -446,11 +471,14 @@ export async function runDailySync(
     onLog: log,
   });
 
+  const requeued = queueReseedIfOutdated(db);
+  if (requeued > 0) log(`[Daily Sync] Re-fetching all-time reviews for ${requeued} games.`);
+
   // 2. Seed all newly added / unseeded games in Top 1,000
   const backfill = await runResumableBackfill(db, {
     limit: opts.maxNewGames,
     targetPerLang: 28,
-    maxPagesAll: 2,
+    maxPagesAll: 3,
     maxPagesRecent: 1,
     onLog: log,
   });

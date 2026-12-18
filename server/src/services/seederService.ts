@@ -79,7 +79,7 @@ interface CandidateReview {
   votesUp: number;
   votesFunny: number;
   qualityScore: number;
-  sourceBucket: 'all' | 'recent30';
+  sourceBucket: 'alltime' | 'recent30';
 }
 
 async function fetchPaginatedReviews(
@@ -99,7 +99,7 @@ async function fetchPaginatedReviews(
       language: steamLang,
       cursor,
       dayRange,
-      numPerPage: 40,
+      numPerPage: 100,
     });
     if (!res || res.reviews.length === 0) break;
 
@@ -210,11 +210,11 @@ export async function runSteamSeeder(db: AppDb, opts: SeedOptions = {}): Promise
       const existingIds = new Set(existingGameReviews.map((r) => r.steamReviewId));
       const existingNorms = existingGameReviews.map((r) => r.normalizedText);
 
-      const rawBuckets: Array<{ items: SteamReviewItem[]; bucket: 'all' | 'recent30' }> = [];
+      const rawBuckets: Array<{ items: SteamReviewItem[]; bucket: 'alltime' | 'recent30' }> = [];
 
       if (!recentOnly) {
         const allTime = await fetchPaginatedReviews(curated.appid, lang, maxPagesAll);
-        rawBuckets.push({ items: allTime, bucket: 'all' });
+        rawBuckets.push({ items: allTime, bucket: 'alltime' });
       }
       const recent = await fetchPaginatedReviews(curated.appid, lang, maxPagesRecent, 30);
       rawBuckets.push({ items: recent, bucket: 'recent30' });

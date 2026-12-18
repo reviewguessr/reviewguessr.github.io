@@ -205,6 +205,11 @@ async function fetchJsonWithBackoff<T>(
   return null;
 }
 
+/** `purchase_type` is numeric here. The string 'all' silently means 0: no reviews of free games. */
+const PURCHASE_TYPE_ALL = 1;
+/** Without `day_range` this API only returns the last 30 days; 0 means all time. */
+const DAY_RANGE_ALL_TIME = 0;
+
 /**
  * Fetch official Steam reviews JSON page via Valve's IUserReviewsService Web API.
  */
@@ -212,6 +217,7 @@ export async function fetchSteamReviewsPage(params: {
   appid: number;
   language: 'english' | 'turkish';
   cursor?: string;
+  /** Only reviews of the last N days; leave out for all time */
   dayRange?: number;
   numPerPage?: number;
 }): Promise<SteamReviewsPage | null> {
@@ -219,13 +225,11 @@ export async function fetchSteamReviewsPage(params: {
     appid: params.appid,
     languages: [params.language],
     filter: 'all',
-    num_per_page: params.numPerPage ?? 40,
-    purchase_type: 'all',
+    num_per_page: params.numPerPage ?? 100,
+    purchase_type: PURCHASE_TYPE_ALL,
+    day_range: params.dayRange ?? DAY_RANGE_ALL_TIME,
     cursor: params.cursor ?? '*',
   };
-  if (params.dayRange) {
-    inputPayload.day_range = params.dayRange;
-  }
 
   const qs = new URLSearchParams({ input_json: JSON.stringify(inputPayload) });
   const url = `https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/?${qs.toString()}`;

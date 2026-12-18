@@ -50,6 +50,22 @@ const ENDLESS_RANK_BY_STREAK: ReadonlyArray<{ minStreak: number; maxRank: number
 /** Never draw from fewer games than this; widen to the next band instead */
 const ENDLESS_MIN_GAMES_IN_BAND = 15;
 
+const EDITION_SUFFIX_RE =
+  /\b(?:enhanced|remastered|redux|special edition|definitive edition|complete edition|the complete edition|game of the year|goty|anniversary edition|ultimate edition|deluxe edition|gold edition|director'?s cut|the final cut)\b.*$/;
+
+/** Steam sells some games twice ("Skyrim" and "Skyrim Special Edition"); either one is a right answer. */
+export function isSameGame(nameA: string, nameB: string): boolean {
+  const base = (n: string) =>
+    n
+      .toLowerCase()
+      .replace(/[™®©]/g, '')
+      .replace(EDITION_SUFFIX_RE, '')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+  const a = base(nameA);
+  return a.length > 0 && a === base(nameB);
+}
+
 export function endlessMaxRank(streak: number): number {
   return ENDLESS_RANK_BY_STREAK.find((b) => streak >= b.minStreak)?.maxRank ?? Infinity;
 }
@@ -82,6 +98,8 @@ export function pickClueReview(
       .sort((a, b) => b.s - a.s || a.r.id - b.r.id)[0]?.r ?? null
   );
 }
+
+type ReviewPick = Pick<ReviewRow, 'id' | 'appid' | 'qualityScore'>;
 
 export interface ClientReviewSnippet {
   segments: RedactedSegment[];
@@ -589,8 +607,9 @@ export class GameService {
     }
 
     const disabledIds = await this.getDisabledReviewIds();
+    // Only what the choice needs: loading every review text on each round is slow and memory-hungry
     const allRawActiveReviews = this.db
-      .select()
+      .select({ id: reviews.id, appid: reviews.appid, qualityScore: reviews.qualityScore })
       .from(reviews)
       .where(and(eq(reviews.language, lang), eq(reviews.isDisabled, 0)))
       .all()
@@ -619,7 +638,7 @@ export class GameService {
 
     let recycledHistory = false;
 
-    const pickCandidate = (histRows: typeof history): ReviewRow | null => {
+    const pickCandidate = (histRows: typeof history): ReviewPick | null => {
       const seenReviewIds = new Set(histRows.map((h) => h.reviewId));
       const recentAppIds = new Set(
         histRows.slice(0, ENDLESS_GAME_COOLDOWN_ROUNDS).map((h) => h.appid)
@@ -642,7 +661,7 @@ export class GameService {
         return null;
       }
 
-      const byGame = new Map<number, ReviewRow[]>();
+      const byGame = new Map<number, ReviewPick[]>();
       for (const r of eligible) {
         const list = byGame.get(r.appid) ?? [];
         list.push(r);
@@ -658,13 +677,13 @@ export class GameService {
           .find((ids) => ids.length >= ENDLESS_MIN_GAMES_IN_BAND) ?? allAppIds;
       const chosenAppId = appIds[crypto.randomInt(appIds.length)];
       const gamePool = (byGame.get(chosenAppId) ?? []).sort((a, b) => b.qualityScore - a.qualityScore);
-      const topPool = bestReviews(gamePool, 10);
+      const topPool = bestReviews(gamePool, 15);
       return topPool[crypto.randomInt(topPool.length)];
     };
 
-    let selected = pickCandidate(history);
+    let picked = pickCandidate(history);
 
-    if (!selected && history.length > 0) {
+    if (!picked && history.length > 0) {
       const recycleCount = Math.max(1, Math.ceil(history.length * 0.5));
       const oldestEntries = history.slice(history.length - recycleCount);
       const idsToDelete = oldestEntries.map((h) => h.id);
@@ -672,18 +691,26 @@ export class GameService {
 
       recycledHistory = true;
       history = history.slice(0, history.length - recycleCount);
-      selected = pickCandidate(history);
+      picked = pickCandidate(history);
     }
 
-    if (!selected) {
-      selected = allActiveReviews[crypto.randomInt(allActiveReviews.length)];
+    if (!picked) {
+      picked = allActiveReviews[crypto.randomInt(allActiveReviews.length)];
     }
 
-    const clueReview = pickClueReview(
-      selected,
-      allActiveReviews.filter((r) => r.appid === selected.appid),
-      lang
-    );
+    const gameReviews = this.db
+      .select()
+      .from(reviews)
+      .where(
+        and(eq(reviews.appid, picked.appid), eq(reviews.language, lang), eq(reviews.isDisabled, 0))
+      )
+      .all()
+      .filter((r) => !disabledIds.has(r.id));
+    const pickedId = picked.id;
+    const selected = gameReviews.find((r) => r.id === pickedId);
+    if (!selected) return null;
+
+    const clueReview = pickClueReview(selected, gameReviews, lang);
 
     this.db
       .insert(sessionHistory)
@@ -840,6 +867,14 @@ export class GameService {
     };
   }
 
+  private isCorrectGuess(guessedAppId: number | undefined, answerAppId: number): boolean {
+    if (guessedAppId === undefined) return false;
+    if (guessedAppId === answerAppId) return true;
+    const guessed = this.getGameByAppId(guessedAppId);
+    const answer = this.getGameByAppId(answerAppId);
+    return Boolean(guessed && answer && isSameGame(guessed.name, answer.name));
+  }
+
   async submitGuess(params: {
     roundToken: string;
     guessedAppId?: number;
@@ -899,7 +934,7 @@ export class GameService {
       const nowMs = Date.now();
 
       // WIN
-      if (!isSkip && params.guessedAppId === payload.appid) {
+      if (!isSkip && this.isCorrectGuess(params.guessedAppId, payload.appid)) {
         const reveal = await this.buildReveal(payload);
         if (!reveal) return { error: 'Round data unavailable', statusCode: 404 };
 
@@ -998,7 +1033,7 @@ export class GameService {
         guessedGame = { appid: found.appid, name: found.name };
       }
 
-      if (params.guessedAppId === payload.appid) {
+      if (this.isCorrectGuess(params.guessedAppId, payload.appid)) {
         const reveal = await this.buildReveal(payload);
         if (!reveal) return { error: 'Round data unavailable', statusCode: 404 };
         return {

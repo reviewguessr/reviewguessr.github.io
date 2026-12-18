@@ -67,7 +67,7 @@ export const reviews = sqliteTable(
     votesUp: integer('votes_up').notNull().default(0),
     votesFunny: integer('votes_funny').notNull().default(0),
     qualityScore: real('quality_score').notNull().default(0),
-    sourceBucket: text('source_bucket').notNull().default('all'), // 'all' | 'recent30' | 'recent14'
+    sourceBucket: text('source_bucket').notNull().default('all'), // 'alltime' | 'all' (pre-fix, really last 30 days) | 'recent30' | 'recent14'
     usedInDailyAt: text('used_in_daily_at'),
     reportedCount: integer('reported_count').notNull().default(0),
     isDisabled: integer('is_disabled').notNull().default(0),

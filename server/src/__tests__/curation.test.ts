@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDatabase } from '../db/index.js';
 import {
@@ -12,8 +12,10 @@ import {
 import { evaluateReview, type SupportedLang } from '../lib/reviewFilter.js';
 import { redactReviewText } from '../lib/redactor.js';
 import { isSpoiler, isWrongLanguage } from '../lib/reviewSignals.js';
+import { fetchSteamReviewsPage } from '../lib/steamClient.js';
+import { queueReseedIfOutdated } from '../services/dailySyncService.js';
 import { curateReviews } from '../services/curatorService.js';
-import { bestReviews, endlessMaxRank, pickClueReview } from '../services/gameService.js';
+import { bestReviews, endlessMaxRank, isSameGame, pickClueReview } from '../services/gameService.js';
 
 const LIFE_IS_STRANGE =
   'RESTORANDA ZAMANI GERİYE ALIRSANIZ MÜZİK OLDUĞU GİBİ ÇALMAYA DEVAM EDİYOR ADAMI SİKERLER BÖYLE';
@@ -190,5 +192,43 @@ describe('Round selection', () => {
     const other = row(3, 'Atları besleyip kervanla köy köy dolaşmak', 4);
     expect(pickClueReview(main, [main, same, other], 'tr')?.id).toBe(3);
     expect(pickClueReview(main, [main], 'tr')).toBeNull();
+  });
+});
+
+describe('Steam review fetching', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('asks for all-time reviews including free games, and for a day range only when given', async () => {
+    const sent: any[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      sent.push(JSON.parse(new URL(url).searchParams.get('input_json')!));
+      return new Response(JSON.stringify({ response: { reviews: [], cursor: '*' } }));
+    });
+    await fetchSteamReviewsPage({ appid: 1, language: 'turkish' });
+    await fetchSteamReviewsPage({ appid: 1, language: 'turkish', dayRange: 14 });
+    expect(sent[0]).toMatchObject({ day_range: 0, purchase_type: 1 });
+    expect(sent[1]).toMatchObject({ day_range: 14, purchase_type: 1 });
+  });
+
+  it('queues already seeded games for one fresh all-time fetch', () => {
+    const { db } = createDatabase(':memory:');
+    db.insert(games)
+      .values({ appid: 1, name: 'A', inTop1000: 1, lastSeededAt: 5, updatedAt: 'x' })
+      .run();
+    expect(queueReseedIfOutdated(db)).toBe(1);
+    expect(db.select().from(games).get()!.lastSeededAt).toBeNull();
+    db.update(games).set({ lastSeededAt: 9 }).run();
+    expect(queueReseedIfOutdated(db)).toBe(0);
+    expect(db.select().from(games).get()!.lastSeededAt).toBe(9);
+  });
+});
+
+describe('Editions of the same game', () => {
+  it('accepts the other edition but not a sequel', () => {
+    expect(isSameGame('The Elder Scrolls V: Skyrim', 'The Elder Scrolls V: Skyrim Special Edition')).toBe(true);
+    expect(isSameGame('Grand Theft Auto V', 'Grand Theft Auto V Enhanced')).toBe(true);
+    expect(isSameGame('OneShot', 'OneShot')).toBe(true);
+    expect(isSameGame('Portal', 'Portal 2')).toBe(false);
+    expect(isSameGame('Counter-Strike', 'Counter-Strike: Source')).toBe(false);
   });
 });
