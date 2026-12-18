@@ -105,6 +105,31 @@ describe('Server-Authoritative Endless Anti-Cheat & Leaderboard API', () => {
     ctx = seedDb();
   });
 
+  it('gives no free clues and no free guesses to parallel requests in Endless', async () => {
+    const { app } = await buildApp({ dbContext: ctx, serveStatic: false });
+    const headers = { 'x-session-id': 'parallel_session_01' };
+    const round = (await app.inject({ method: 'GET', url: '/api/endless?lang=en', headers })).json();
+    const roundToken = round.roundToken as string;
+    const clues = async () =>
+      (
+        await app.inject({ method: 'POST', url: '/api/clues', headers, payload: { roundToken, upToClue: 4 } })
+      ).json().clues.length;
+
+    expect(await clues()).toBe(0);
+    const image = await app.inject({ method: 'GET', url: `/api/clue-image/${roundToken}` });
+    expect(image.statusCode).toBe(403);
+
+    const answers = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        app.inject({ method: 'POST', url: '/api/guess', headers, payload: { roundToken, skip: true, attemptNumber: 1 } })
+      )
+    );
+    const ok = answers.filter((a) => a.statusCode === 200).map((a) => a.json());
+    expect(ok.map((a) => a.attemptNumber)).toEqual([1, 2, 3, 4, 5]);
+    expect(ok.at(-1).status).toBe('lost');
+    expect(answers.filter((a) => a.statusCode === 409)).toHaveLength(3);
+  });
+
   it('locks active Endless round against F5 rerolling, tracks server streaks, and blocks replay', async () => {
     const { app } = await buildApp({ dbContext: ctx, serveStatic: false });
     const sid = 'session-anti-reroll-0001';

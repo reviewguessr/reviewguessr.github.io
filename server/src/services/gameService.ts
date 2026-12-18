@@ -195,6 +195,39 @@ function toClientReview(row: ReviewRow): ClientReviewSnippet {
   };
 }
 
+interface SubmitGuessParams {
+  roundToken: string;
+  guessedAppId?: number;
+  skip?: boolean;
+  attemptNumber: number;
+  sessionId?: string;
+}
+
+type SubmitGuessResult =
+  | { error: string; statusCode: number }
+  | {
+      status: 'won' | 'lost' | 'continue';
+      attemptNumber: number;
+      guessedGame?: { appid: number; name: string };
+      unlockedClue?: CluePayload | null;
+      reveal?: RevealPayload;
+      endlessStreak?: { current: number; best: number };
+    };
+
+interface EndlessRoundResult {
+  mode: 'endless';
+  lang: SupportedLang;
+  sessionId: string;
+  roundToken: string;
+  review: ClientReviewSnippet;
+  recycledHistory: boolean;
+  restored: boolean;
+  attempts: number;
+  wrongGuesses: Array<{ appid: number | null; name: string }>;
+  clues: CluePayload[];
+  endlessStreak: { current: number; best: number };
+}
+
 export class GameService {
   private readonly db: AppDb;
   private readonly leaderboardStore: LeaderboardStore;
@@ -554,19 +587,14 @@ export class GameService {
   async getNextEndlessRound(
     lang: SupportedLang,
     sessionId: string
-  ): Promise<{
-    mode: 'endless';
-    lang: SupportedLang;
-    sessionId: string;
-    roundToken: string;
-    review: ClientReviewSnippet;
-    recycledHistory: boolean;
-    restored: boolean;
-    attempts: number;
-    wrongGuesses: Array<{ appid: number | null; name: string }>;
-    clues: CluePayload[];
-    endlessStreak: { current: number; best: number };
-  } | null> {
+  ): Promise<EndlessRoundResult | null> {
+    return this.inSessionOrder(sessionId, () => this.dealEndlessRound(lang, sessionId));
+  }
+
+  private async dealEndlessRound(
+    lang: SupportedLang,
+    sessionId: string
+  ): Promise<EndlessRoundResult | null> {
     const session = await this.leaderboardStore.getSession(sessionId, lang);
 
     // Anti-reroll lock: return the exact unfinished round if one exists
@@ -867,6 +895,24 @@ export class GameService {
     };
   }
 
+  private readonly sessionQueues = new Map<string, Promise<unknown>>();
+
+  /**
+   * Runs the Endless calls of one session one after another. Each reads the session, decides and
+   * writes it back, so parallel requests would all see the same attempt count and get free guesses.
+   */
+  private async inSessionOrder<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.sessionQueues.get(sessionId) ?? Promise.resolve();
+    const run = previous.then(task, task);
+    const settled = run.catch(() => undefined);
+    this.sessionQueues.set(sessionId, settled);
+    try {
+      return await run;
+    } finally {
+      if (this.sessionQueues.get(sessionId) === settled) this.sessionQueues.delete(sessionId);
+    }
+  }
+
   private isCorrectGuess(guessedAppId: number | undefined, answerAppId: number): boolean {
     if (guessedAppId === undefined) return false;
     if (guessedAppId === answerAppId) return true;
@@ -875,23 +921,15 @@ export class GameService {
     return Boolean(guessed && answer && isSameGame(guessed.name, answer.name));
   }
 
-  async submitGuess(params: {
-    roundToken: string;
-    guessedAppId?: number;
-    skip?: boolean;
-    attemptNumber: number;
-    sessionId?: string;
-  }): Promise<
-    | { error: string; statusCode: number }
-    | {
-        status: 'won' | 'lost' | 'continue';
-        attemptNumber: number;
-        guessedGame?: { appid: number; name: string };
-        unlockedClue?: CluePayload | null;
-        reveal?: RevealPayload;
-        endlessStreak?: { current: number; best: number };
-      }
-  > {
+  async submitGuess(params: SubmitGuessParams): Promise<SubmitGuessResult> {
+    const payload = decryptRoundToken(params.roundToken);
+    const sid = payload?.mode === 'endless' ? payload.sessionId || params.sessionId : undefined;
+    return sid
+      ? this.inSessionOrder(sid, () => this.applyGuess(params))
+      : this.applyGuess(params);
+  }
+
+  private async applyGuess(params: SubmitGuessParams): Promise<SubmitGuessResult> {
     const payload = decryptRoundToken(params.roundToken);
     if (!payload) {
       return { error: 'Invalid or expired round token', statusCode: 400 };
@@ -1092,10 +1130,23 @@ export class GameService {
     return this.leaderboardStore.getLeaderboard(scope, sessionId, activeLang, 10);
   }
 
+  /**
+   * How many clues this round has earned. Endless feeds the leaderboard, so there the server's own
+   * attempt count decides; Daily progress lives in the browser and is not ranked.
+   */
+  async unlockedClueCount(payload: RoundTokenPayload, roundToken: string): Promise<number> {
+    if (payload.mode === 'daily') return 4;
+    if (!payload.sessionId) return 0;
+    const { activeRound } = await this.leaderboardStore.getSession(payload.sessionId, payload.lang);
+    if (!activeRound || activeRound.roundToken !== roundToken) return 0;
+    return activeRound.finished ? 4 : Math.min(4, activeRound.attempts);
+  }
+
   async getCluesUpTo(roundToken: string, upToClue: number): Promise<CluePayload[] | null> {
     const payload = decryptRoundToken(roundToken);
     if (!payload) return null;
-    const count = Math.max(0, Math.min(4, Math.floor(upToClue)));
+    const unlocked = await this.unlockedClueCount(payload, roundToken);
+    const count = Math.max(0, Math.min(unlocked, Math.floor(upToClue) || 0));
     const list: CluePayload[] = [];
     for (let i = 1; i <= count; i++) {
       const c = await this.buildClue(payload, roundToken, i);

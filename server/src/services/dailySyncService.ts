@@ -164,6 +164,18 @@ export async function seedSingleGame(
     fetchLangReviews('tr'),
   ]);
 
+  // Steam did not answer at all (throttled or down): leave the game queued instead of marking it done
+  const fetchedAny = [...enBuckets, ...trBuckets].some((b) => b.items.length > 0);
+  if (!details && !fetchedAny) {
+    return {
+      appid: game.appid,
+      name: game.name,
+      insertedEn: 0,
+      insertedTr: 0,
+      skippedNonGame: false,
+    };
+  }
+
   // Exclude DLCs, soundtracks, demos, tools, servers, adult-only games if detected by Steam appdetails
   if (details && (details.type !== 'game' || details.isAdultOnly)) {
     db.update(games)

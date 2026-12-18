@@ -66,11 +66,14 @@ function sleep(ms: number): Promise<void> {
 /**
  * Fetch wrapper with Render Free cold-start resilience:
  * Auto-retries up to 2 times on network errors or HTTP 502/503/504 responses.
+ * Pass retryNetworkErrors=false for calls that must not run twice: the server may have handled the
+ * first one even though its answer got lost.
  */
 async function fetchWithRetry(
   url: string,
   init: RequestInit,
-  maxRetries = 2
+  maxRetries = 2,
+  retryNetworkErrors = true
 ): Promise<Response> {
   let attempt = 0;
   let lastError: unknown = null;
@@ -86,7 +89,7 @@ async function fetchWithRetry(
       return res;
     } catch (err) {
       lastError = err;
-      if (attempt < maxRetries) {
+      if (retryNetworkErrors && attempt < maxRetries) {
         attempt++;
         await sleep(2500 * attempt);
         continue;
@@ -155,7 +158,8 @@ export async function submitGuess(params: {
       headers: buildHeaders(true),
       body: JSON.stringify(params),
     },
-    1
+    1,
+    false
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Guess failed' }));

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   DailyResponse,
   EndlessResponse,
@@ -127,13 +127,17 @@ export const App: React.FC = () => {
     void refreshLeaderboard(lbScope, lang);
   }, [lbScope, lang, refreshLeaderboard]);
 
+  // Switching mode or language quickly starts several loads; only the newest may touch the screen
+  const loadSeq = useRef(0);
+
   // Load Daily Challenge whenever lang changes or returning to daily
   const loadDailyMode = useCallback(async (targetLang: SupportedLang) => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     try {
       const data = await fetchDaily(targetLang);
-      setDailyData(data);
+      if (seq !== loadSeq.current) return;
 
       const saved = loadDailyProgress(data.challengeDate, targetLang);
       if (saved) {
@@ -159,26 +163,33 @@ export const App: React.FC = () => {
             };
           }
         }
+        if (seq !== loadSeq.current) return;
+        // Set together with the rounds: progress is saved under dailyData's language
+        setDailyData(data);
         setDailyRounds(hydratedRounds);
         setDailyRoundIndex(Math.min(saved.currentRoundIndex, Math.max(0, data.rounds.length - 1)));
         setShowDailySummary(saved.showSummary);
       } else {
+        setDailyData(data);
         setDailyRounds({});
         setDailyRoundIndex(0);
         setShowDailySummary(false);
       }
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load Daily Challenge');
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, []);
 
   const loadNextEndlessRound = useCallback(async (targetLang: SupportedLang) => {
+    const seq = ++loadSeq.current;
     setLoading(true);
     setError(null);
     try {
       const data = await fetchEndless(targetLang);
+      if (seq !== loadSeq.current) return;
       setEndlessData(data);
       // Hydrate exact server-authoritative round state (anti-reroll lock preserves attempts/clues on F5)
       setEndlessRoundState({
@@ -193,9 +204,10 @@ export const App: React.FC = () => {
         setServerEndlessStreak(data.endlessStreak);
       }
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load Endless round');
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, []);
 

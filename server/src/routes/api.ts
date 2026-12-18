@@ -147,6 +147,10 @@ export function registerApiRoutes(
       return reply.status(400).send({ error: 'Invalid round token' });
     }
 
+    if ((await gameService.unlockedClueCount(payload, params.roundToken)) < 3) {
+      return reply.status(403).send({ error: 'This clue is not unlocked yet' });
+    }
+
     const game = gameService.getGameByAppId(payload.appid);
     if (!game) {
       return reply.status(404).send({ error: 'Image not found' });

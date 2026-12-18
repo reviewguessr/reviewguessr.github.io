@@ -31,7 +31,8 @@ export function getInitialLang(): SupportedLang {
   } catch {
     // ignore
   }
-  return 'en';
+  // First visit: follow the browser
+  return navigator.language?.toLowerCase().startsWith('tr') ? 'tr' : 'en';
 }
 
 export function saveLang(lang: SupportedLang): void {
