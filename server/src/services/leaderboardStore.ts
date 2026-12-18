@@ -1,6 +1,9 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
 import {
+  REVIEW_ACTIVE,
+  REVIEW_GENERIC,
+  REVIEW_REPORTED,
   endlessSessions,
   leaderboardEntries,
   reports,
@@ -16,6 +19,9 @@ export type LeaderboardScope = 'all' | 'en' | 'tr';
 export const SESSION_TTL_SECONDS = 365 * 24 * 60 * 60;
 /** Number of unique reporting sessions required to auto-disable a review */
 export const REPORT_DISABLE_THRESHOLD = 5;
+
+// Reports only toggle between active and reported; a review the curator hid stays hidden
+const keepCuratedFlag = sql<number>`CASE WHEN ${reviews.isDisabled} >= ${REVIEW_GENERIC} THEN ${reviews.isDisabled} ELSE ${REVIEW_ACTIVE} END`;
 
 export interface ActiveEndlessRound {
   roundToken: string;
@@ -834,7 +840,7 @@ export class SqliteLeaderboardStore implements LeaderboardStore {
       .update(reviews)
       .set({
         reportedCount: uniqueReportCount,
-        isDisabled: disabled ? 1 : 0,
+        isDisabled: disabled ? REVIEW_REPORTED : keepCuratedFlag,
       })
       .where(eq(reviews.id, reviewId))
       .run();
@@ -904,7 +910,7 @@ export class SqliteLeaderboardStore implements LeaderboardStore {
           .update(reviews)
           .set({
             reportedCount: cnt,
-            isDisabled: cnt >= REPORT_DISABLE_THRESHOLD ? 1 : 0,
+            isDisabled: cnt >= REPORT_DISABLE_THRESHOLD ? REVIEW_REPORTED : keepCuratedFlag,
           })
           .where(eq(reviews.id, rid))
           .run();

@@ -1,6 +1,7 @@
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
 import { dailyChallenges, games, reviews, syncMeta, type GameRow } from '../db/schema.js';
+import { curateReviews } from './curatorService.js';
 import { GameService, DAILY_ROUNDS_COUNT, getUtcDateString } from './gameService.js';
 import {
   fetchSteamAppDetails,
@@ -418,7 +419,8 @@ export async function runResumableBackfill(
  * 1. Re-runs Top 1,000 discovery & updates popularity_rank / in_top_1000.
  * 2. Seeds all newly added / unseeded games (up to maxNewPerRun if specified).
  * 3. Refreshes recent trending reviews (day_range=14) + latest prices/discounts for a rotating batch of 60 existing games.
- * 4. Saves last_daily_sync_at in sync_meta.
+ * 4. Curates all stored reviews (language, spoilers, generic texts, redaction).
+ * 5. Saves last_daily_sync_at in sync_meta.
  */
 export async function runDailySync(
   db: AppDb,
@@ -483,7 +485,10 @@ export async function runDailySync(
     );
   }
 
-  // 4. Persist sync_meta timestamp
+  // 4. Re-filter, re-redact and re-rank every stored review with the current rules
+  curateReviews(db, { onLog: log });
+
+  // 5. Persist sync_meta timestamp
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   db.insert(syncMeta)

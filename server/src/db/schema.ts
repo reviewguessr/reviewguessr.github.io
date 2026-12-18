@@ -7,6 +7,15 @@ import {
   index,
 } from 'drizzle-orm/sqlite-core';
 
+/** Values of `reviews.is_disabled`. Only REVIEW_ACTIVE reviews are ever dealt as a round. */
+export const REVIEW_ACTIVE = 0;
+/** Hidden after enough player reports */
+export const REVIEW_REPORTED = 1;
+/** Hidden by the curator: readable, but says nothing about the game (may still back up clue 4) */
+export const REVIEW_GENERIC = 2;
+/** Hidden by the curator: wrong language, spoiler or broken format */
+export const REVIEW_UNFIT = 3;
+
 export const games = sqliteTable(
   'games',
   {

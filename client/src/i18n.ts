@@ -265,3 +265,52 @@ export function formatReviewDate(unixSeconds: number, lang: SupportedLang): stri
 export function formatNumber(n: number, lang: SupportedLang): string {
   return n.toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-US');
 }
+
+const GENRES_TR: Record<string, string> = {
+  Action: 'Aksiyon',
+  Adventure: 'Macera',
+  'Animation & Modeling': 'Animasyon ve Modelleme',
+  Casual: 'Basit Eğlence',
+  Classic: 'Klasik',
+  'Co-op': 'Eşli',
+  Cozy: 'Rahatlatıcı',
+  Cyberpunk: 'Siberpunk',
+  Driving: 'Sürüş',
+  'Early Access': 'Erken Erişim',
+  Farming: 'Çiftçilik',
+  'Free To Play': 'Oynaması Ücretsiz',
+  Historical: 'Tarihî',
+  Horror: 'Korku',
+  Indie: 'Bağımsız Yapımcı',
+  'Massively Multiplayer': 'Devasa Çok Oyunculu',
+  'Multi-player': 'Çok Oyunculu',
+  Multiplayer: 'Çok Oyunculu',
+  'Open World': 'Açık Dünya',
+  Parkour: 'Parkur',
+  Pirates: 'Korsanlar',
+  Platformer: 'Platform',
+  'Point & Click': 'Tıkla ve İlerle',
+  'Psychological Horror': 'Psikolojik Korku',
+  Puzzle: 'Bulmaca',
+  PvP: 'PvP',
+  Racing: 'Yarış',
+  RPG: 'RYO',
+  RTS: 'Gerçek Zamanlı Strateji',
+  'Sci-fi': 'Bilim Kurgu',
+  Simulation: 'Simülasyon',
+  'Single-player': 'Tek Oyunculu',
+  Sports: 'Spor',
+  'Story Rich': 'Zengin Hikâyeli',
+  Strategy: 'Strateji',
+  'Survival Horror': 'Hayatta Kalma Korku',
+  'Tower Defense': 'Kule Savunma',
+  'Turn-Based': 'Sıra Tabanlı',
+  Utilities: 'Araçlar',
+  'Walking Simulator': 'Yürüme Simülatörü',
+  'World War II': 'II. Dünya Savaşı',
+};
+
+/** Steam sends genres in English; show Steam's own Turkish labels in the Turkish UI. */
+export function formatGenre(genre: string, lang: SupportedLang): string {
+  return lang === 'tr' ? GENRES_TR[genre] ?? genre : genre;
+}

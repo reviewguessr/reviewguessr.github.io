@@ -117,6 +117,11 @@ export const App: React.FC = () => {
     []
   );
 
+  // Screen readers, hyphenation and browser translation all go by the page language
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
   // Refresh leaderboard on mount and whenever scope or active language changes
   useEffect(() => {
     void refreshLeaderboard(lbScope, lang);

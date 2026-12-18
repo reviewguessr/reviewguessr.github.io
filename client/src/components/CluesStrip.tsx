@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CluePayload, SupportedLang } from '../types';
 import { apiUrl } from '../api';
-import { formatNumber, formatReviewDate, getStrings } from '../i18n';
+import { formatGenre, formatNumber, formatReviewDate, getStrings } from '../i18n';
 import {
   ImageIcon,
   LockIcon,
@@ -97,7 +97,7 @@ export const CluesStrip: React.FC<CluesStripProps> = ({
                   key={genre}
                   className="px-2 py-0.5 text-[12px] font-mono-meta bg-[#213042] border border-[#2a475e] rounded-[2px] text-[#e6edf3]"
                 >
-                  {genre}
+                  {formatGenre(genre, lang)}
                 </span>
               ))}
             </div>

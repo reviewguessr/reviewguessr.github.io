@@ -1,3 +1,5 @@
+import { isSpoiler, isWrongLanguage } from './reviewSignals.js';
+
 export type SupportedLang = 'en' | 'tr';
 
 export interface FilterResult {
@@ -121,6 +123,16 @@ export function evaluateReview(input: RawSteamReviewInput): FilterResult {
   const foreignChars = cleaned.match(FOREIGN_SCRIPT_RE);
   if (foreignChars && foreignChars.length / cleaned.length > 0.05) {
     return { accepted: false, reason: 'wrong_script', cleanedText: cleaned, qualityScore: 0 };
+  }
+
+  // Steam files reviews under the language the author picked, not the one they wrote in
+  if (isWrongLanguage(cleaned, input.language)) {
+    return { accepted: false, reason: 'wrong_language', cleanedText: cleaned, qualityScore: 0 };
+  }
+
+  // Checked on the raw text: cleaning strips [spoiler] tags and would expose what they hide
+  if (isSpoiler(raw)) {
+    return { accepted: false, reason: 'spoiler', cleanedText: cleaned, qualityScore: 0 };
   }
 
   // Alphanumeric vs symbol ratio & whitespace ratio

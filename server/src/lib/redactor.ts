@@ -115,7 +115,60 @@ function isWordChar(ch: string | undefined): boolean {
 
 // Turkish agglutinative suffixes (folded to ASCII) + English possessive/plural suffixes
 const TURKISH_SUFFIX_ATOM =
-  "(?:lar|ler|daki|deki|taki|teki|dan|den|tan|ten|nin|nun|nün|sin|sun|sün|yla|yle|yiz|yuz|miz|muz|niz|nuz|lik|luk|siz|suz|cik|cuk|da|de|ta|te|la|le|ya|ye|yi|yu|in|un|im|um|si|su|ca|ce|ci|cu|li|lu|ki|i|u|a|e)";
+  "(?:lar|ler|daki|deki|taki|teki|dan|den|tan|ten|nin|nun|nün|sin|sun|sün|yla|yle|yiz|yuz|miz|muz|niz|nuz|lik|luk|siz|suz|cik|cuk|dir|dur|tir|tur|mi|mu|da|de|ta|te|la|le|ya|ye|yi|yu|in|un|im|um|si|su|ca|ce|ci|cu|li|lu|ki|i|u|a|e)";
+
+/**
+ * Series whose name alone gives the answer away ("best Resident Evil so far" on Resident Evil 4).
+ * A series is only redacted in reviews of games whose own title contains it.
+ */
+const SERIES_NAMES = [
+  'age of empires', 'arkham', 'ark', 'armored core', 'assassins creed', 'baldurs gate', 'battlefield',
+  'battlefront', 'bioshock', 'borderlands', 'call of duty', 'civilization', 'command & conquer',
+  'company of heroes', 'counter strike', 'crusader kings', 'cities skylines', 'dark souls', 'darksiders',
+  'dawn of war', 'dead by daylight', 'dead island', 'dead rising', 'dead space', 'destiny', 'deus ex', 'devil may cry',
+  'diablo', 'dishonored', 'divinity', 'don\'t starve', 'doom', 'dragon age', 'dragon ball', 'dragons dogma',
+  'dying light', 'elder scrolls', 'europa universalis', 'f1', 'fallout', 'far cry', 'farming simulator',
+  'final fantasy', 'football manager', 'forza', 'forza horizon', 'ghost recon', 'god of war',
+  'grand theft auto', 'half life', 'hearts of iron', 'hitman', 'hotline miami', 'just cause',
+  'kingdom come', 'left 4 dead', 'life is strange', 'little nightmares', 'mafia', 'mass effect',
+  'max payne', 'metal gear', 'metro', 'middle earth', 'monster hunter', 'mortal kombat', 'mount & blade',
+  'mount blade', 'need for speed', 'ori', 'outlast', 'payday', 'persona', 'plants vs zombies', 'planet zoo',
+  'portal', 'rainbow six', 'red dead', 'red dead redemption', 'resident evil', 'saints row', 'silent hill',
+  'sniper elite', 'south park', 'star wars', 'street fighter', 'subnautica', 'team fortress', 'tekken',
+  'the forest', 'the last of us', 'the sims', 'the witcher', 'witcher', 'titanfall', 'tom clancys', 'tomb raider',
+  'total war', 'uncharted', 'warhammer', 'watch dogs', 'wolfenstein', 'world of tanks', 'world of warships',
+  'yakuza', 'zoo tycoon',
+];
+
+/** Entry names too ordinary to hide on their own ("Monster Hunter: World", "Mortal Kombat Online") */
+const PLAIN_ENTRY_NAMES = new Set([
+  'world', 'online', 'remake', 'legends', 'collection', 'legacy', 'enhanced', 'trilogy', 'classic',
+  'evolved', 'unleashed', 'definitive', 'remastered', 'edition', 'source', 'simulator', 'horizon', 'online',
+]);
+
+function seriesTerms(foldedTitle: string): string[] {
+  const title = foldedTitle.replace(/'/g, '').replace(/[^a-z0-9&]+/g, ' ').trim();
+  const out: string[] = [];
+  for (const series of SERIES_NAMES) {
+    const name = series.replace(/'/g, '');
+    const at = ` ${title} `.indexOf(` ${name} `);
+    if (at < 0) continue;
+    out.push(series);
+    // "Assassin's Creed Odyssey" is also called just "Odyssey"
+    const rest = title.slice(at + name.length).trim().split(' ');
+    if (rest.length === 1 && rest[0].length >= 5 && /^[a-z]+$/.test(rest[0]) && !PLAIN_ENTRY_NAMES.has(rest[0])) {
+      out.push(rest[0]);
+    }
+  }
+  // "Portal 2" / "Battlefield 2042": the name without its number
+  const numbered = title.match(/^(.{4,}?) (?:\d+|ii|iii|iv|v|vi|vii|viii|ix|x|xv|xvi)$/);
+  if (numbered) out.push(numbered[1]);
+  return out;
+}
+
+// What may follow a number that counts something instead of naming a sequel
+const NOT_A_SEQUEL =
+  '[0-9]|[.,:/%+][0-9]|\\s*(?:saat|sa\\b|dk|dakika|gun|hafta|ay\\b|yil|sene|kez|kere|defa|kisi|tl|lira|dolar|gb|fps|hours?|hrs?|h\\b|min|days?|weeks?|months?|years?|times?|people|players|friends|bucks|dollars|out of|\\/)';
 
 /**
  * Extract clean redaction terms from game title, aliases, and extraRedactTerms.
@@ -157,6 +210,10 @@ export function buildRedactionTerms(cfg: RedactConfig): string[] {
   addTerm(cfg.name, true);
   if (titleWithoutEdition.length >= 3) {
     addTerm(titleWithoutEdition, isSingleWordTitle);
+  }
+
+  for (const series of seriesTerms(titleWithoutEdition)) {
+    addTerm(series, true);
   }
 
   // Split subtitle around colon or dash (e.g. "The Witcher 3: Wild Hunt" -> "The Witcher 3", "Wild Hunt")
@@ -228,16 +285,22 @@ export function redactReviewText(text: string, cfg: RedactConfig): RedactedSegme
   for (const term of terms) {
     // Allow flexible whitespace/punctuation between words in multi-word terms
     // e.g. "counter-strike 2" matches "counter strike 2" or "counter-strike 2"
-    const tokenParts = term.split(/[\s\-:]+/).filter(Boolean).map(escapeRegex);
+    const tokenParts = term
+      .split(/[\s\-:&]+/)
+      .filter(Boolean)
+      .map((t) => escapeRegex(t).replace(/'/g, "'?"));
     if (tokenParts.length === 0) continue;
-    const corePattern = tokenParts.join('[\\s\\-:.]*');
+    const corePattern = tokenParts.join("(?:'?s)?[\\s\\-:.&]*");
 
     // Allow Turkish apostrophe suffixes for any term (e.g. "CS2'de", "RDR2'yi", "Skyrim'in"),
     // and direct agglutinative suffixes without apostrophe for terms >= 4 chars (or digits-ending aliases like cs2de, rdr2yi, ets2de)
     const allowBareTurkishSuffix = term.length >= 4 || /\d$/.test(term);
-    const suffixPattern = allowBareTurkishSuffix
-      ? `(?:'[a-z]{1,12}|${TURKISH_SUFFIX_ATOM}{1,3}|s|es)?`
-      : `(?:'[a-z]{1,12}|'s)?`;
+    const bareSuffix = `(?:'[a-z]{1,12}|${TURKISH_SUFFIX_ATOM}{1,3}|s|es)?`;
+    const plainSuffix = allowBareTurkishSuffix ? bareSuffix : `(?:'[a-z]{1,12}|'s)?`;
+    // Sequel numbers belong to the title: "kcd1", "kcd2de", "Mafia 2", but not "Skyrim 5 saat"
+    const suffixPattern = /\d$/.test(term)
+      ? plainSuffix
+      : `(?:(?:\\d{1,2}|\\s(?:20[3-9]\\d|[2-9]|ii|iii|iv)(?!${NOT_A_SEQUEL}))${bareSuffix}|${plainSuffix})`;
 
     const regex = new RegExp(`(${corePattern}${suffixPattern})`, 'g');
 

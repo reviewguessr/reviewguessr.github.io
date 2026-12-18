@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import { eq, and, isNull, desc, asc, inArray } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
 import {
+  REVIEW_ACTIVE,
+  REVIEW_GENERIC,
   games,
   reviews,
   dailyChallenges,
@@ -18,6 +20,7 @@ import { getLivePlayerCount } from '../lib/steamClient.js';
 import { searchGames, type SearchableGame, type SearchResultItem } from '../lib/fuzzySearch.js';
 import type { RedactedSegment } from '../lib/redactor.js';
 import type { SupportedLang } from '../lib/reviewFilter.js';
+import { topicTokens } from '../lib/reviewSignals.js';
 import { validateNickname } from '../lib/nickname.js';
 import {
   createLeaderboardStore,
@@ -31,6 +34,54 @@ export const MAX_ATTEMPTS = 5;
 export const DAILY_ROUNDS_COUNT = 5;
 const DAILY_GAME_COOLDOWN_DAYS = 30;
 const ENDLESS_GAME_COOLDOWN_ROUNDS = 30;
+
+/** Popularity bands of the Daily Challenge (rounds 1-2, round 3, rounds 4-5) */
+const DAILY_EASY_MAX_RANK = 120;
+const DAILY_MID_MAX_RANK = 300;
+const DAILY_HARD_MAX_RANK = 600;
+
+/** Endless starts with well-known games and widens the pool as the streak grows */
+const ENDLESS_RANK_BY_STREAK: ReadonlyArray<{ minStreak: number; maxRank: number }> = [
+  { minStreak: 12, maxRank: Infinity },
+  { minStreak: 7, maxRank: 500 },
+  { minStreak: 3, maxRank: 300 },
+  { minStreak: 0, maxRank: 150 },
+];
+/** Never draw from fewer games than this; widen to the next band instead */
+const ENDLESS_MIN_GAMES_IN_BAND = 15;
+
+export function endlessMaxRank(streak: number): number {
+  return ENDLESS_RANK_BY_STREAK.find((b) => streak >= b.minStreak)?.maxRank ?? Infinity;
+}
+
+/** The better part of a game's reviews (sorted best first): top 60%, at least 3, at most `cap`. */
+export function bestReviews<T>(sorted: T[], cap: number): T[] {
+  return sorted.slice(0, Math.min(cap, Math.max(3, Math.ceil(sorted.length * 0.6))));
+}
+
+/**
+ * Picks the clue 4 review: good on its own, short enough to read at a glance, and about
+ * something else than the main review, so it is a new hint and not the same complaint again.
+ */
+export function pickClueReview(
+  main: ReviewRow,
+  candidates: ReviewRow[],
+  lang: SupportedLang
+): ReviewRow | null {
+  const mainTopics = new Set(topicTokens(main.rawText, lang));
+  const score = (r: ReviewRow) => {
+    const topics = topicTokens(r.rawText, lang);
+    const shared = topics.filter((t) => mainTopics.has(t)).length;
+    const overlap = topics.length === 0 ? 1 : shared / topics.length;
+    return r.qualityScore - overlap * 12 - (r.rawText.length > 220 ? 2 : 0);
+  };
+  return (
+    candidates
+      .filter((r) => r.id !== main.id)
+      .map((r) => ({ r, s: score(r) }))
+      .sort((a, b) => b.s - a.s || a.r.id - b.r.id)[0]?.r ?? null
+  );
+}
 
 export interface ClientReviewSnippet {
   segments: RedactedSegment[];
@@ -357,21 +408,29 @@ export class GameService {
     });
 
     // Popularity-weighted Daily curve:
-    // Rounds 1-2: higher popularity (rank <= 150)
-    // Round 3: mid-tier (rank 151..450)
-    // Rounds 4-5: deeper cuts (rank > 450, or remaining eligible pool)
+    // Rounds 1-2: games everybody knows
+    // Round 3: mid-tier
+    // Rounds 4-5: harder, but still known; the long tail is only a last resort
     const highPop = sortDeterministically(
-      offCooldown.filter((g) => g.popularityRank !== null && g.popularityRank <= 150),
+      offCooldown.filter((g) => g.popularityRank !== null && g.popularityRank <= DAILY_EASY_MAX_RANK),
       'high'
     );
     const midPop = sortDeterministically(
       offCooldown.filter(
-        (g) => g.popularityRank !== null && g.popularityRank > 150 && g.popularityRank <= 450
+        (g) =>
+          g.popularityRank !== null &&
+          g.popularityRank > DAILY_EASY_MAX_RANK &&
+          g.popularityRank <= DAILY_MID_MAX_RANK
       ),
       'mid'
     );
     const deepCuts = sortDeterministically(
-      offCooldown.filter((g) => g.popularityRank === null || g.popularityRank > 450),
+      offCooldown.filter(
+        (g) =>
+          g.popularityRank !== null &&
+          g.popularityRank > DAILY_MID_MAX_RANK &&
+          g.popularityRank <= DAILY_HARD_MAX_RANK
+      ),
       'deep'
     );
     const fallbackPool = [...sortDeterministically(offCooldown, 'any'), ...onCooldown];
@@ -405,8 +464,8 @@ export class GameService {
       const pool = (byGame.get(g.appid) ?? []).sort((a, b) => b.qualityScore - a.qualityScore);
       if (pool.length === 0) continue;
 
-      // Pick deterministically from the top tier (top 8 reviews by qualityScore) for variety + quality
-      const topSlice = pool.slice(0, Math.min(8, pool.length));
+      // Pick deterministically from the better reviews for variety + quality
+      const topSlice = bestReviews(pool, 8);
       const pickIdx = Math.floor(
         deterministicScore(`${utcDateStr}:${lang}:rev:${g.appid}`) * topSlice.length
       );
@@ -426,10 +485,11 @@ export class GameService {
         .orderBy(desc(reviews.qualityScore))
         .all();
 
-      const clueReview =
-        allGameReviews.find((r) => r.id !== mainReview.id && r.rawText.length <= 220) ??
-        allGameReviews.find((r) => r.id !== mainReview.id) ??
-        null;
+      const clueReview = pickClueReview(
+        mainReview,
+        allGameReviews.filter((r) => !disabledIds.has(r.id)),
+        lang
+      );
 
       try {
         this.db
@@ -539,15 +599,15 @@ export class GameService {
     if (allRawActiveReviews.length === 0) return null;
 
     // Prefer games flagged in_top_1000 = 1 when seeded Top 1,000 reviews are present
-    const top1000Ids = new Set(
+    const rankById = new Map(
       this.db
-        .select({ appid: games.appid })
+        .select({ appid: games.appid, rank: games.popularityRank })
         .from(games)
         .where(eq(games.inTop1000, 1))
         .all()
-        .map((g) => g.appid)
+        .map((g) => [g.appid, g.rank ?? Infinity])
     );
-    const top1000Reviews = allRawActiveReviews.filter((r) => top1000Ids.has(r.appid));
+    const top1000Reviews = allRawActiveReviews.filter((r) => rankById.has(r.appid));
     const allActiveReviews = top1000Reviews.length > 0 ? top1000Reviews : allRawActiveReviews;
 
     let history = this.db
@@ -589,10 +649,16 @@ export class GameService {
         byGame.set(r.appid, list);
       }
 
-      const appIds = Array.from(byGame.keys());
+      const allAppIds = Array.from(byGame.keys());
+      const bands = [endlessMaxRank(session.currentStreak), 300, 500, Infinity];
+      const appIds =
+        bands
+          .filter((maxRank, i) => i === 0 || maxRank > bands[0])
+          .map((maxRank) => allAppIds.filter((id) => (rankById.get(id) ?? Infinity) <= maxRank))
+          .find((ids) => ids.length >= ENDLESS_MIN_GAMES_IN_BAND) ?? allAppIds;
       const chosenAppId = appIds[crypto.randomInt(appIds.length)];
       const gamePool = (byGame.get(chosenAppId) ?? []).sort((a, b) => b.qualityScore - a.qualityScore);
-      const topPool = gamePool.slice(0, Math.min(10, gamePool.length));
+      const topPool = bestReviews(gamePool, 10);
       return topPool[crypto.randomInt(topPool.length)];
     };
 
@@ -613,13 +679,11 @@ export class GameService {
       selected = allActiveReviews[crypto.randomInt(allActiveReviews.length)];
     }
 
-    const clueReview =
-      allActiveReviews
-        .filter((r) => r.appid === selected.appid && r.id !== selected.id)
-        .sort((a, b) => b.qualityScore - a.qualityScore)
-        .find((r) => r.rawText.length <= 220) ??
-      allActiveReviews.find((r) => r.appid === selected.appid && r.id !== selected.id) ??
-      null;
+    const clueReview = pickClueReview(
+      selected,
+      allActiveReviews.filter((r) => r.appid === selected.appid),
+      lang
+    );
 
     this.db
       .insert(sessionHistory)
@@ -728,10 +792,11 @@ export class GameService {
             and(
               eq(reviews.appid, payload.appid),
               eq(reviews.language, payload.lang),
-              eq(reviews.isDisabled, 0)
+              // A bland second opinion still beats an empty clue
+              inArray(reviews.isDisabled, [REVIEW_ACTIVE, REVIEW_GENERIC])
             )
           )
-          .orderBy(desc(reviews.qualityScore))
+          .orderBy(asc(reviews.isDisabled), desc(reviews.qualityScore))
           .all()
           .find((r) => r.id !== payload.reviewId);
       }

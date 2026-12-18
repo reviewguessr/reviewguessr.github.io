@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import type { GameMode, RevealPayload, SupportedLang } from '../types';
-import { formatNumber, formatReviewDate, getStrings } from '../i18n';
+import { formatGenre, formatNumber, formatReviewDate, getStrings } from '../i18n';
 import {
   CheckIcon,
   CloseIcon,
@@ -117,7 +117,7 @@ export const RoundReveal: React.FC<RoundRevealProps> = ({
                   key={g}
                   className="px-2 py-0.5 text-[11px] font-mono-meta bg-[#213042] border border-[#2a475e] rounded-[2px] text-[#e6edf3]"
                 >
-                  {g}
+                  {formatGenre(g, lang)}
                 </span>
               ))}
             </div>

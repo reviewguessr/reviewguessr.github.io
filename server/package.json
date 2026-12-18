@@ -12,6 +12,7 @@
     "seed": "tsx src/scripts/seed.ts",
     "seed:all": "tsx src/scripts/seedAll.ts",
     "sync:daily": "tsx src/scripts/syncDaily.ts",
+    "curate": "tsx src/scripts/curate.ts",
     "pregen:daily": "tsx src/scripts/pregenDailies.ts",
     "db:checkpoint": "tsx src/scripts/checkpoint.ts",
     "refresh": "tsx src/scripts/refresh.ts"

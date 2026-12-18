@@ -13,6 +13,7 @@
     "seed": "npm --prefix server run seed",
     "seed:all": "npm --prefix server run seed:all",
     "sync:daily": "npm --prefix server run sync:daily",
+    "curate": "npm --prefix server run curate",
     "pregen:daily": "npm --prefix server run pregen:daily",
     "db:checkpoint": "npm --prefix server run db:checkpoint",
     "refresh": "npm --prefix server run refresh"

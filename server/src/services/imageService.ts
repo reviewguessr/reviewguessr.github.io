@@ -3,6 +3,13 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { config } from '../config.js';
 
+/** Gameplay: scene and characters recognisable, HUD text and small logos not */
+const SCREENSHOT_BLUR = 6;
+/** Header art carries the game's title in huge letters, so it needs far more */
+const HEADER_BLUR = 14;
+/** Part of the cache file name: change it with the values above so old images are not reused */
+const CACHE_TAG = 'blur6';
+
 /**
  * Fetches and caches a Steam screenshot on disk, returning a server-side blurred JPEG buffer.
  * AppID is never exposed in the URL or HTTP response headers.
@@ -14,7 +21,7 @@ export async function getBlurredClueImage(
   cacheDir: string = config.screenshotCacheDir
 ): Promise<Buffer | null> {
   await fs.mkdir(cacheDir, { recursive: true });
-  const blurredPath = path.join(cacheDir, `${appid}_blur.jpg`);
+  const blurredPath = path.join(cacheDir, `${appid}_${CACHE_TAG}.jpg`);
 
   // Return cached blurred image if already generated
   try {
@@ -48,11 +55,9 @@ export async function getBlurredClueImage(
       const rawBuf = Buffer.from(await res.arrayBuffer());
       if (rawBuf.length < 1000) continue;
 
-      // Server-side resize + strong Gaussian blur so title logos & crisp UI text are unreadable
-      // while color palette, lighting, and silhouette remain fair visual clues
       const blurred = await sharp(rawBuf)
         .resize(640, 360, { fit: 'cover', position: 'centre' })
-        .blur(13)
+        .blur(url === screenshotUrl ? SCREENSHOT_BLUR : HEADER_BLUR)
         .jpeg({ quality: 74, mozjpeg: true })
         .toBuffer();
 
