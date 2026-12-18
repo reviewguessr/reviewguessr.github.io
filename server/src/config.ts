@@ -53,5 +53,5 @@ export const config = {
   corsOrigins: parseCorsOrigins(process.env.CORS_ORIGINS),
   enableDailySync,
   isRender,
-  dailyEpochUtc: '2026-01-01',
+  dailyEpochUtc: '2026-12-18',
 };
