@@ -266,6 +266,28 @@ interface Span {
   end: number;
 }
 
+/** Title words that only point to the game in their plural: "Minion Masters", "Crab Champions" */
+const EVERYDAY_SINGULARS = new Set([
+  'master', 'champion', 'resource', 'friend', 'sweeper', 'assassin', 'texture', 'legend', 'survivor',
+  'battleground', 'kingdom', 'raider', 'escapist', 'theft',
+]);
+
+/**
+ * Players split one-word names and drop the plural: "Aim Lab" for Aimlabs, "Under Tale" for
+ * Undertale. Short words are left alone, their pieces turn up in ordinary sentences.
+ */
+function looseSpelling(word: string): string | null {
+  if (!/^[a-z]{7,}$/.test(word)) return null;
+  const singular = word.slice(0, -1);
+  const plural =
+    word.endsWith('s') &&
+    !word.endsWith('ss') &&
+    !GENERIC_TITLE_STOPWORDS.has(singular) &&
+    !EVERYDAY_SINGULARS.has(singular);
+  const letters = plural ? singular : word;
+  return letters.split('').join('[\\s\\-]?') + (plural ? 's?' : '');
+}
+
 /**
  * Redact game identifiers, aliases, and extra terms from a review.
  * Case-insensitive, Unicode/Turkish-folded, word-boundary + Turkish/English suffix aware.
@@ -288,7 +310,7 @@ export function redactReviewText(text: string, cfg: RedactConfig): RedactedSegme
     const tokenParts = term
       .split(/[\s\-:&]+/)
       .filter(Boolean)
-      .map((t) => escapeRegex(t).replace(/'/g, "'?"));
+      .map((t) => looseSpelling(t) ?? escapeRegex(t).replace(/'/g, "'?"));
     if (tokenParts.length === 0) continue;
     const corePattern = tokenParts.join("(?:'?s)?[\\s\\-:.&]*");
 

@@ -88,6 +88,13 @@ describe('Title leaks', () => {
     expect(visible('173 saat seks mi terrariamı deseler', 'Terraria')).not.toMatch(/terraria/i);
   });
 
+  it('hides one-word names that were split or lost their plural', () => {
+    expect(visible('YKS çalışmak yerine Aim Lab çalışın', 'Aimlabs')).toBe('YKS çalışmak yerine █ çalışın');
+    expect(visible("aim-labs'te saatlerim geçti", 'Aimlabs')).toBe('█ saatlerim geçti');
+    expect(visible('under tale oynayın', 'Undertale')).toBe('█ oynayın');
+    expect(visible('my aim is bad in this lab', 'Aimlabs')).toBe('my aim is bad in this lab');
+  });
+
   it('leaves playtimes and other games alone', () => {
     expect(visible('Skyrim 5 saat sürdü', 'The Elder Scrolls V: Skyrim Special Edition', ['skyrim'])).toBe(
       '█ 5 saat sürdü'
