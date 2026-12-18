@@ -1,6 +1,9 @@
+import { ApiError } from './api';
 import type { SupportedLang } from './types';
 
 export interface Strings {
+  pageTitle: string;
+  serverUnreachable: string;
   daily: string;
   endless: string;
   recommended: string;
@@ -79,6 +82,8 @@ export interface Strings {
 }
 
 const EN: Strings = {
+  pageTitle: 'ReviewGuessr – Guess the Steam game from its review',
+  serverUnreachable: 'Could not reach the server. Try again in a moment.',
   daily: 'Daily',
   endless: 'Endless',
   recommended: 'Recommended',
@@ -133,9 +138,9 @@ const EN: Strings = {
   privacyTitle: 'Privacy & Legal',
   privacyDataHeading: 'Stored Data',
   privacyDataItems: [
-    'On your device (localStorage): random session ID, language preference, Daily Challenge progress, and local statistics.',
+    'On your device (localStorage): random session ID, nickname, language preference, Daily Challenge progress, and local statistics.',
     'On the game server (Render, Frankfurt): your session ID and rounds seen to prevent repeats. This is temporary and cleared when the server restarts. Your IP address is processed briefly in memory only for rate limiting.',
-    'In the persistent database (Upstash, Frankfurt): session ID, active Endless round and streaks, problematic review reports, and your optional nickname. Your nickname and streak are publicly visible on the leaderboard. Session records expire after 12 months of inactivity. Nicknames, high scores, and reports remain until you delete them.',
+    'In the persistent database (Upstash, Frankfurt): session ID, active Endless round, your last 120 Endless rounds and streaks, problematic review reports, and your optional nickname. Your nickname and streak are publicly visible on the leaderboard. Session records expire after 12 months of inactivity. Nicknames, high scores, and reports remain until you delete them.',
     'Third parties: this site runs on GitHub Pages and Render, and game images are loaded from Steam servers. These services may see your IP address.',
     'There are no accounts, emails, analytics, or advertising trackers.',
   ],
@@ -166,6 +171,8 @@ const EN: Strings = {
 };
 
 const TR: Strings = {
+  pageTitle: 'ReviewGuessr – Steam yorumundan oyunu bil',
+  serverUnreachable: 'Sunucuya ulaşılamadı. Birazdan tekrar dene.',
   daily: 'Günlük',
   endless: 'Sonsuz',
   recommended: 'Öneriliyor',
@@ -220,9 +227,9 @@ const TR: Strings = {
   privacyTitle: 'Gizlilik ve Yasal Uyarı',
   privacyDataHeading: 'Saklanan veriler',
   privacyDataItems: [
-    'Cihazınızda (localStorage): rastgele oturum kimliği, dil tercihi, günlük oyun ilerlemesi ve istatistikler.',
+    'Cihazınızda (localStorage): rastgele oturum kimliği, takma ad, dil tercihi, günlük oyun ilerlemesi ve istatistikler.',
     'Oyun sunucusunda (Render, Frankfurt): tekrarları önlemek için oturum kimliğiniz ve gördüğünüz turlar. Geçicidir, sunucu yeniden başlayınca silinir. Hız sınırı için IP adresi yalnızca bellekte, kısa süreli işlenir.',
-    'Kalıcı veritabanında (Upstash, Frankfurt): oturum kimliği, sonsuz mod turu ve serileri, sorunlu yorum bildirimleri ve seçerseniz takma adınız. Takma adınız ve seriniz tabloda herkese görünür. Oturum kayıtları 12 ay kullanılmazsa silinir. Takma ad, rekor ve bildirimler siz silene kadar kalır.',
+    'Kalıcı veritabanında (Upstash, Frankfurt): oturum kimliği, sonsuz mod turu, son 120 sonsuz mod turunuz ve serileriniz, sorunlu yorum bildirimleri ve seçerseniz takma adınız. Takma adınız ve seriniz tabloda herkese görünür. Oturum kayıtları 12 ay kullanılmazsa silinir. Takma ad, rekor ve bildirimler siz silene kadar kalır.',
     'Üçüncü taraflar: Site GitHub Pages ve Render üzerinde çalışır, oyun görselleri Steam sunucularından yüklenir. Bu hizmetler IP adresinizi görebilir.',
     'Hesap, e-posta, analitik veya reklam takibi yoktur.',
   ],
@@ -278,13 +285,18 @@ const GENRES_TR: Record<string, string> = {
   Driving: 'Sürüş',
   'Early Access': 'Erken Erişim',
   Farming: 'Çiftçilik',
+  'Design & Illustration': 'Tasarım ve Çizim',
+  Education: 'Eğitim',
   'Free To Play': 'Oynaması Ücretsiz',
+  Gore: 'Vahşet',
   Historical: 'Tarihî',
   Horror: 'Korku',
   Indie: 'Bağımsız Yapımcı',
   'Massively Multiplayer': 'Devasa Çok Oyunculu',
   'Multi-player': 'Çok Oyunculu',
   Multiplayer: 'Çok Oyunculu',
+  Nudity: 'Çıplaklık',
+  'Online Co-op': 'Çevrim İçi Eşli',
   'Open World': 'Açık Dünya',
   Parkour: 'Parkur',
   Pirates: 'Korsanlar',
@@ -297,6 +309,7 @@ const GENRES_TR: Record<string, string> = {
   RPG: 'RYO',
   RTS: 'Gerçek Zamanlı Strateji',
   'Sci-fi': 'Bilim Kurgu',
+  'Sexual Content': 'Cinsel İçerik',
   Simulation: 'Simülasyon',
   'Single-player': 'Tek Oyunculu',
   Sports: 'Spor',
@@ -306,6 +319,9 @@ const GENRES_TR: Record<string, string> = {
   'Tower Defense': 'Kule Savunma',
   'Turn-Based': 'Sıra Tabanlı',
   Utilities: 'Araçlar',
+  'Video Production': 'Video Yapımı',
+  Violent: 'Şiddet',
+  'VR Supported': 'VR Destekli',
   'Walking Simulator': 'Yürüme Simülatörü',
   'World War II': 'II. Dünya Savaşı',
 };
@@ -313,4 +329,23 @@ const GENRES_TR: Record<string, string> = {
 /** Steam sends genres in English; show Steam's own Turkish labels in the Turkish UI. */
 export function formatGenre(genre: string, lang: SupportedLang): string {
   return lang === 'tr' ? GENRES_TR[genre] ?? genre : genre;
+}
+
+/** The server answers in English; these are the answers a player can actually run into. */
+const SERVER_ERRORS_TR: Record<string, string> = {
+  'Too many guesses. Slow down and try again.': 'Çok hızlı tahmin ediyorsun. Biraz bekleyip tekrar dene.',
+  'Too many nickname updates. Please wait a minute.': 'İsmi çok sık değiştirdin. Bir dakika bekle.',
+  'Too many requests. Please wait a minute.': 'Çok fazla istek gönderildi. Bir dakika bekle.',
+  'Nickname is required': 'Bir isim yaz.',
+  'Nickname must be 3-5 characters': 'İsim 3-5 karakter olmalı.',
+  'Invalid characters in nickname': 'İsimde geçersiz karakter var.',
+  'Only letters, numbers, _, -, and . are allowed': 'Sadece harf, rakam, _, - ve . kullanılabilir.',
+  'Nickname is not allowed': 'Bu isim kullanılamaz.',
+  'Invalid or expired round token': 'Bu turun süresi dolmuş. Sayfayı yenile.',
+  'Round data unavailable': 'Bu tur yüklenemedi. Sayfayı yenile.',
+};
+
+export function formatError(err: unknown, lang: SupportedLang): string {
+  if (!(err instanceof ApiError) || err.status >= 500) return getStrings(lang).serverUnreachable;
+  return lang === 'tr' ? SERVER_ERRORS_TR[err.message] ?? err.message : err.message;
 }

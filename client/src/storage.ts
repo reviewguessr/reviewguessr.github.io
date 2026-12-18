@@ -23,6 +23,7 @@ export interface PlayerStats {
 
 const STATS_KEY = 'rg_stats_v1';
 const LANG_KEY = 'rg_lang_v1';
+const NICKNAME_KEY = 'rg_nickname_v1';
 
 export function getInitialLang(): SupportedLang {
   try {
@@ -38,6 +39,23 @@ export function getInitialLang(): SupportedLang {
 export function saveLang(lang: SupportedLang): void {
   try {
     localStorage.setItem(LANG_KEY, lang);
+  } catch {
+    // ignore
+  }
+}
+
+/** The server has the nickname too, but may be asleep when the page opens. */
+export function loadNickname(): string | null {
+  try {
+    return localStorage.getItem(NICKNAME_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveNickname(nickname: string): void {
+  try {
+    localStorage.setItem(NICKNAME_KEY, nickname);
   } catch {
     // ignore
   }

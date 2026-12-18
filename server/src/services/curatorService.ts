@@ -12,12 +12,12 @@ import {
 import { evaluateReview, type SupportedLang } from '../lib/reviewFilter.js';
 import { redactReviewText, getRedactionRatio, type RedactedSegment } from '../lib/redactor.js';
 import { scoreSpecificity } from '../lib/reviewSignals.js';
+import { DAILY_HARD_MAX_RANK, getFamiliarityRanks } from './familiarity.js';
 
 /** Below this a review fits any game ("great game, highly recommended") and cannot be guessed. */
 const MIN_SPECIFICITY = 0.8;
-/** Reviews players found funny or useful on Steam stay in even when their words are common. */
-const KEEP_IF_FUNNY_VOTES = 1;
-const KEEP_IF_HELPFUL_VOTES = 25;
+/** Share of "funny" votes that marks a joke. Jokes stay in even when their words are common. */
+const JOKE_RATIO = 0.25;
 /** With fewer reviews than this, word statistics say nothing, so nothing is called generic. */
 const MIN_CORPUS = 300;
 const SPECIFICITY_WEIGHT = 1.2;
@@ -115,8 +115,7 @@ export function curateReviews(
         const isGeneric =
           fit.length >= MIN_CORPUS &&
           score < MIN_SPECIFICITY &&
-          row.votesFunny < KEEP_IF_FUNNY_VOTES &&
-          row.votesUp < KEEP_IF_HELPFUL_VOTES;
+          !(row.votesFunny > 0 && row.votesFunny >= row.votesUp * JOKE_RATIO);
         const isDisabled = !isFit ? REVIEW_UNFIT : isGeneric ? REVIEW_GENERIC : REVIEW_ACTIVE;
         const redactedSegmentsJson = JSON.stringify(segments);
         const qualityScore = Number((baseScore + score * SPECIFICITY_WEIGHT).toFixed(4));
@@ -140,12 +139,13 @@ export function curateReviews(
       }
     }
 
-    // Dailies nobody has seen yet are rebuilt if they rely on a review that just got hidden.
-    // Today's challenge is never touched.
+    // Dailies nobody has seen yet are rebuilt if they rely on a review that just got hidden or on a
+    // game hardly anyone knows. Today's challenge is never touched.
     const upcoming = tx
       .select({
         date: dailyChallenges.challengeDate,
         lang: dailyChallenges.language,
+        appid: dailyChallenges.appid,
         reviewId: dailyChallenges.reviewId,
         clueReviewId: dailyChallenges.clueReviewId,
       })
@@ -164,9 +164,17 @@ export function curateReviews(
             .filter((r) => r.isDisabled !== REVIEW_ACTIVE)
             .map((r) => r.id)
     );
+    const ranks = { en: getFamiliarityRanks(tx, 'en'), tr: getFamiliarityRanks(tx, 'tr') };
+    const isObscure = (d: { lang: string; appid: number }) =>
+      (ranks[d.lang as SupportedLang].get(d.appid) ?? Infinity) > DAILY_HARD_MAX_RANK;
     const stale = new Set(
       upcoming
-        .filter((d) => hiddenIds.has(d.reviewId) || (d.clueReviewId && hiddenIds.has(d.clueReviewId)))
+        .filter(
+          (d) =>
+            hiddenIds.has(d.reviewId) ||
+            (d.clueReviewId !== null && hiddenIds.has(d.clueReviewId)) ||
+            isObscure(d)
+        )
         .map((d) => `${d.date}|${d.lang}`)
     );
     for (const key of stale) {

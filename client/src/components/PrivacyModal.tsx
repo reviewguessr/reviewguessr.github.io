@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { SupportedLang } from '../types';
-import { getStrings } from '../i18n';
+import { formatError, getStrings } from '../i18n';
 import { CloseIcon } from './Icons';
 
 interface PrivacyModalProps {
@@ -47,7 +47,7 @@ export const PrivacyModal: React.FC<PrivacyModalProps> = ({
       setConfirming(false);
       setDeleted(true);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Delete failed');
+      setDeleteError(formatError(err, lang));
     } finally {
       setDeleting(false);
     }

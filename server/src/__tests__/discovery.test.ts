@@ -3,6 +3,7 @@ import {
   generateSmartAliases,
   generateAutoRedactTerms,
   isEligibleDiscoveredGame,
+  pickTopGames,
 } from '../services/discoveryService.js';
 
 describe('Top 1,000 Discovery Filtering & Smart Alias/Redact Generation', () => {
@@ -107,5 +108,21 @@ describe('Top 1,000 Discovery Filtering & Smart Alias/Redact Generation', () => 
         inSteamTop100: true,
       })
     ).toBe(false);
+  });
+
+  it('picks games known in either language, keeps curated and chart games, and finds "Schedule 1"', () => {
+    const game = (appid: number, extra = {}) => ({ appid, inSteamTop100: false, ...extra });
+    // Best popularity score first
+    const byScore = [game(1), game(2), game(3), game(4, { isCurated: true }), game(5), game(6, { inSteamTop100: true })];
+    const en = new Map([[1, 900], [2, 800], [3, 10], [4, 5], [5, 20], [6, 1]]);
+    const tr = new Map([[1, 50], [2, 40], [3, 1], [4, 2], [5, 700], [6, 0]]);
+    const ids = (games: Array<{ appid: number }>) => games.map((g) => g.appid);
+
+    // 5 is unknown worldwide but #1 in Turkish; 3 is known nowhere and has to go
+    expect(ids(pickTopGames(byScore, en, tr, 5))).toEqual([1, 5, 2, 4, 6]);
+    // Steam gave no counts: order by score, fixed games still in
+    expect(ids(pickTopGames(byScore, new Map(), new Map(), 4))).toEqual([1, 2, 4, 6]);
+
+    expect(generateSmartAliases('Schedule I')).toContain('schedule 1');
   });
 });

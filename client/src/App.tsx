@@ -11,6 +11,7 @@ import type {
   SupportedLang,
 } from './types';
 import {
+  ApiError,
   apiUrl,
   deleteMyData,
   fetchCluesUpTo,
@@ -21,16 +22,18 @@ import {
   submitGuess,
   updateNickname,
 } from './api';
-import { getStrings } from './i18n';
+import { formatError, getStrings } from './i18n';
 import {
   clearAllLocalData,
   getInitialLang,
   loadDailyProgress,
+  loadNickname,
   loadStats,
   recordDailyCompletion,
   recordEndlessResult,
   saveDailyProgress,
   saveLang,
+  saveNickname,
   type PlayerStats,
 } from './storage';
 import { TopBar } from './components/TopBar';
@@ -77,6 +80,7 @@ export const App: React.FC = () => {
   const [lbData, setLbData] = useState<LeaderboardResponse | null>(null);
   const [lbLoading, setLbLoading] = useState(false);
   const [lbModalOpen, setLbModalOpen] = useState(false);
+  const [nickname, setNickname] = useState<string | null>(() => loadNickname());
 
   const [loading, setLoading] = useState(true);
   const [slowLoading, setSlowLoading] = useState(false);
@@ -120,12 +124,44 @@ export const App: React.FC = () => {
   // Screen readers, hyphenation and browser translation all go by the page language
   useEffect(() => {
     document.documentElement.lang = lang;
-  }, [lang]);
+    document.title = t.pageTitle;
+  }, [lang, t.pageTitle]);
 
   // Refresh leaderboard on mount and whenever scope or active language changes
   useEffect(() => {
     void refreshLeaderboard(lbScope, lang);
   }, [lbScope, lang, refreshLeaderboard]);
+
+  // The server sleeps while nobody plays, and the first request gives up before it is awake.
+  // Keep asking, at growing intervals, until it has answered once.
+  const lbRetryMs = useRef(3000);
+  useEffect(() => {
+    if (lbData || lbLoading) return;
+    const timer = setTimeout(() => void refreshLeaderboard(lbScope, lang), lbRetryMs.current);
+    lbRetryMs.current = Math.min(60_000, lbRetryMs.current * 2);
+    return () => clearTimeout(timer);
+  }, [lbData, lbLoading, lbScope, lang, refreshLeaderboard]);
+
+  const rememberNickname = (name: string) => {
+    saveNickname(name);
+    setNickname(name);
+  };
+
+  // Server and device each remember the nickname; whichever still has it fills in the other
+  const nicknameRestored = useRef(false);
+  useEffect(() => {
+    if (!lbData) return;
+    if (lbData.me.nickname) {
+      if (lbData.me.nickname !== nickname) rememberNickname(lbData.me.nickname);
+    } else if (nickname && !nicknameRestored.current) {
+      nicknameRestored.current = true;
+      updateNickname({ nickname, scope: lbScope, activeLang: lang })
+        .then((res) => setLbData(res.leaderboard))
+        .catch(() => {
+          // The name still shows from this device; the next visit tries again
+        });
+    }
+  }, [lbData, nickname, lbScope, lang]);
 
   // Switching mode or language quickly starts several loads; only the newest may touch the screen
   const loadSeq = useRef(0);
@@ -177,7 +213,7 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       if (seq !== loadSeq.current) return;
-      setError(err instanceof Error ? err.message : 'Failed to load Daily Challenge');
+      setError(formatError(err, targetLang));
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -205,7 +241,7 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       if (seq !== loadSeq.current) return;
-      setError(err instanceof Error ? err.message : 'Failed to load Endless round');
+      setError(formatError(err, targetLang));
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -243,14 +279,17 @@ export const App: React.FC = () => {
     setMode(nextMode);
   };
 
-  const handleSaveNickname = async (nickname: string) => {
-    const res = await updateNickname({ nickname, scope: lbScope, activeLang: lang });
+  const handleSaveNickname = async (name: string) => {
+    const res = await updateNickname({ nickname: name, scope: lbScope, activeLang: lang });
+    rememberNickname(res.nickname);
     setLbData(res.leaderboard);
   };
 
   const handleDeleteMyData = async () => {
     await deleteMyData();
     clearAllLocalData();
+    setNickname(null);
+    setLbData(null);
     setStats(loadStats());
     setDailyRounds({});
     setDailyRoundIndex(0);
@@ -267,6 +306,16 @@ export const App: React.FC = () => {
 
   const activeRound =
     mode === 'daily' ? dailyData?.rounds[dailyRoundIndex] ?? null : endlessData;
+
+  const reloadRound = () =>
+    mode === 'daily' ? void loadDailyMode(lang) : void loadNextEndlessRound(lang);
+
+  // The leaderboard keeps asking on its own. Once it gets an answer the server is awake, so a round
+  // that had failed to load can be fetched without the player pressing anything.
+  const roundFailed = error !== null && !activeRound && !loading;
+  useEffect(() => {
+    if (lbData && roundFailed) reloadRound();
+  }, [lbData]);
 
   const activeState: RoundPlayState =
     mode === 'daily'
@@ -305,8 +354,9 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleGuessOrSkip = async (game?: SearchGameItem) => {
-    if (!activeRound || activeState.status !== 'playing' || submitting) return;
+  /** Resolves to whether the server took the guess. */
+  const handleGuessOrSkip = async (game?: SearchGameItem): Promise<boolean> => {
+    if (!activeRound || activeState.status !== 'playing' || submitting) return false;
     const nextAttempt = activeState.attempts + 1;
     setSubmitting(true);
     setError(null);
@@ -366,8 +416,18 @@ export const App: React.FC = () => {
       if (mode === 'endless' && (res.status === 'won' || res.status === 'lost')) {
         void refreshLeaderboard(lbScope, lang);
       }
+      return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to submit guess');
+      const status = err instanceof ApiError ? err.status : null;
+      if (mode === 'endless' && (status === null || status === 409)) {
+        // Finished in another tab, or the answer got lost on the way and only the server knows
+        // whether the guess counted. Either way, continue from the server's state.
+        await loadNextEndlessRound(lang);
+        void refreshLeaderboard(lbScope, lang);
+      } else {
+        setError(formatError(err, lang));
+      }
+      return false;
     } finally {
       setSubmitting(false);
     }
@@ -377,7 +437,6 @@ export const App: React.FC = () => {
     if (!activeRound || activeState.reported) return;
     const ok = await reportReview({
       roundToken: activeRound.roundToken,
-      reviewId: activeState.reveal?.reviewId,
       reason: 'bad_review',
     });
     if (ok) {
@@ -480,9 +539,7 @@ export const App: React.FC = () => {
               <p className="m-0 text-[14px] text-[#c94a4a] font-mono-meta">{error}</p>
               <button
                 type="button"
-                onClick={() =>
-                  mode === 'daily' ? void loadDailyMode(lang) : void loadNextEndlessRound(lang)
-                }
+                onClick={reloadRound}
                 className="h-9 px-4 rounded-[2px] bg-[#213042] border border-[#2a475e] text-[13px] text-[#e6edf3] hover:border-[#66c0f4]"
               >
                 {t.retry}
@@ -523,7 +580,7 @@ export const App: React.FC = () => {
                     maxAttempts={MAX_ATTEMPTS}
                     wrongGuesses={activeState.wrongGuesses}
                     submitting={submitting}
-                    onGuess={(g) => void handleGuessOrSkip(g)}
+                    onGuess={handleGuessOrSkip}
                     onSkip={() => void handleGuessOrSkip(undefined)}
                   />
 
@@ -558,6 +615,7 @@ export const App: React.FC = () => {
             lang={lang}
             scope={lbScope}
             data={lbData}
+            nickname={nickname}
             loading={lbLoading}
             onScopeChange={setLbScope}
             onSaveNickname={handleSaveNickname}
@@ -587,6 +645,7 @@ export const App: React.FC = () => {
         lang={lang}
         scope={lbScope}
         data={lbData}
+        nickname={nickname}
         loading={lbLoading}
         onScopeChange={setLbScope}
         onSaveNickname={handleSaveNickname}

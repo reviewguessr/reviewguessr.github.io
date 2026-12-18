@@ -40,7 +40,8 @@ export const RoundReveal: React.FC<RoundRevealProps> = ({
   // Enter shortcut to advance to Next Round
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter') return;
+      // Holding the Enter that sent the guess must not skip the answer
+      if (e.key !== 'Enter' || e.repeat) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A') return;
       e.preventDefault();

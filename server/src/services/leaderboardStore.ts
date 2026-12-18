@@ -37,6 +37,8 @@ export interface ActiveEndlessRound {
 
 export interface EndlessSessionRecord {
   activeRound: ActiveEndlessRound | null;
+  /** Last dealt rounds as [reviewId, appid], newest first. The SQLite store keeps them in session_history. */
+  recent?: Array<[number, number]>;
   currentStreak: number;
   bestStreak: number;
   updatedAt: number;
@@ -235,6 +237,7 @@ export class UpstashLeaderboardStore implements LeaderboardStore {
       const parsed = JSON.parse(raw) as Partial<EndlessSessionRecord>;
       return {
         activeRound: parsed.activeRound ?? null,
+        recent: Array.isArray(parsed.recent) ? parsed.recent : [],
         currentStreak: Number(parsed.currentStreak ?? 0),
         bestStreak: Number(parsed.bestStreak ?? 0),
         updatedAt: Number(parsed.updatedAt ?? 0),

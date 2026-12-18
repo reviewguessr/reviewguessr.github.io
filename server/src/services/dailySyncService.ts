@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
 import { dailyChallenges, games, reviews, syncMeta, type GameRow } from '../db/schema.js';
 import { curateReviews } from './curatorService.js';
@@ -18,28 +18,18 @@ import {
 } from './discoveryService.js';
 
 /**
- * Raise this when a fix makes it worth fetching every game's all-time reviews again. The next syncs
- * then work through all games, most popular first, `maxNewGames` per run.
- * 2: all-time fetch used to return only the last 30 days, and nothing at all for free games.
+ * Games last seeded before this moment were fetched by code that asked Steam for the wrong reviews
+ * (only the last 30 days, and none at all for free games), so they are due again. Move it forward
+ * when a fix makes it worth fetching every game anew; the syncs then work through them, most
+ * popular first. Dates are compared on purpose: clearing `last_seeded_at` does not last, because
+ * opening the database restores it from the older `seeded_at` column.
  */
-const SEED_VERSION = '2';
+export const RESEED_IF_SEEDED_BEFORE = Date.UTC(2026, 11, 18, 21, 2);
 
-/** Queues every game for a fresh all-time fetch, once per SEED_VERSION. Stored reviews stay. */
-export function queueReseedIfOutdated(db: AppDb): number {
-  const done = db.select().from(syncMeta).where(eq(syncMeta.key, 'seed_version')).get();
-  if (done?.value === SEED_VERSION) return 0;
-  const queued = db
-    .update(games)
-    .set({ lastSeededAt: null })
-    .where(sql`${games.lastSeededAt} IS NOT NULL`)
-    .run().changes;
-  const updatedAt = Date.now();
-  db.insert(syncMeta)
-    .values({ key: 'seed_version', value: SEED_VERSION, updatedAt })
-    .onConflictDoUpdate({ target: syncMeta.key, set: { value: SEED_VERSION, updatedAt } })
-    .run();
-  return queued;
-}
+const needsSeeding = or(
+  isNull(games.lastSeededAt),
+  lt(games.lastSeededAt, RESEED_IF_SEEDED_BEFORE)
+);
 
 function parseJsonArray(json: string | null | undefined): string[] {
   if (!json) return [];
@@ -380,7 +370,7 @@ function loadGlobalShortReviews(db: AppDb): Record<SupportedLang, string[]> {
 }
 
 /**
- * Resumable Top 1,000 EN + TR review backfill for all unseeded games (`last_seeded_at IS NULL`).
+ * Resumable Top 1,000 EN + TR review backfill for all games never seeded or due again.
  */
 export async function runResumableBackfill(
   db: AppDb,
@@ -397,7 +387,7 @@ export async function runResumableBackfill(
   const unseeded = db
     .select()
     .from(games)
-    .where(and(eq(games.inTop1000, 1), isNull(games.lastSeededAt)))
+    .where(and(eq(games.inTop1000, 1), needsSeeding))
     .orderBy(asc(games.popularityRank), asc(games.appid))
     .all();
 
@@ -453,7 +443,7 @@ export async function runResumableBackfill(
 
 /**
  * Full daily self-updating sync cycle:
- * 1. Re-runs Top 1,000 discovery & updates popularity_rank / in_top_1000.
+ * 1. Re-runs Top 1,000 discovery & updates popularity_rank / in_top_1000 and review counts per language.
  * 2. Seeds all newly added / unseeded games (up to maxNewPerRun if specified).
  * 3. Refreshes recent trending reviews (day_range=14) + latest prices/discounts for a rotating batch of 60 existing games.
  * 4. Curates all stored reviews (language, spoilers, generic texts, redaction).
@@ -482,9 +472,6 @@ export async function runDailySync(
     fastMode: opts.fastDiscovery,
     onLog: log,
   });
-
-  const requeued = queueReseedIfOutdated(db);
-  if (requeued > 0) log(`[Daily Sync] Re-fetching all-time reviews for ${requeued} games.`);
 
   // 2. Seed all newly added / unseeded games in Top 1,000
   const backfill = await runResumableBackfill(db, {

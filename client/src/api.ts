@@ -11,6 +11,16 @@ import type {
 
 const SESSION_STORAGE_KEY = 'rg_session_id';
 
+/** The server answered, but with an error. Anything else thrown here means it did not answer. */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
 /**
@@ -118,7 +128,7 @@ export async function fetchDaily(lang: SupportedLang): Promise<DailyResponse> {
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Request failed' }));
-    throw new Error(err.error || `HTTP ${res.status}`);
+    throw new ApiError(err.error || `HTTP ${res.status}`, res.status);
   }
   const data = (await res.json()) as DailyResponse;
   saveSessionId(data.sessionId);
@@ -135,7 +145,7 @@ export async function fetchEndless(lang: SupportedLang): Promise<EndlessResponse
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Request failed' }));
-    throw new Error(err.error || `HTTP ${res.status}`);
+    throw new ApiError(err.error || `HTTP ${res.status}`, res.status);
   }
   const data = (await res.json()) as EndlessResponse;
   saveSessionId(data.sessionId);
@@ -163,7 +173,7 @@ export async function submitGuess(params: {
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Guess failed' }));
-    throw new Error(err.error || `HTTP ${res.status}`);
+    throw new ApiError(err.error || `HTTP ${res.status}`, res.status);
   }
   const data = (await res.json()) as GuessResponse;
   if (data.unlockedClue) {
@@ -204,8 +214,7 @@ export async function searchSteamGames(
 }
 
 export async function reportReview(params: {
-  roundToken?: string;
-  reviewId?: number;
+  roundToken: string;
   reason?: string;
 }): Promise<boolean> {
   const res = await fetch(apiUrl('/api/report'), {
@@ -230,7 +239,7 @@ export async function fetchLeaderboard(
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Leaderboard unavailable' }));
-    throw new Error(err.error || `HTTP ${res.status}`);
+    throw new ApiError(err.error || `HTTP ${res.status}`, res.status);
   }
   const data = (await res.json()) as LeaderboardResponse;
   saveSessionId(data.sessionId);
@@ -242,14 +251,14 @@ export async function updateNickname(params: {
   scope: LeaderboardScope;
   activeLang: SupportedLang;
 }): Promise<{ nickname: string; leaderboard: LeaderboardResponse }> {
-  const res = await fetch(apiUrl('/api/leaderboard/nickname'), {
+  const res = await fetchWithRetry(apiUrl('/api/leaderboard/nickname'), {
     method: 'POST',
     headers: buildHeaders(true),
     body: JSON.stringify(params),
   });
   const data = await res.json().catch(() => ({ error: 'Failed to save nickname' }));
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    throw new ApiError(data.error || `HTTP ${res.status}`, res.status);
   }
   return data as { nickname: string; leaderboard: LeaderboardResponse };
 }
@@ -262,6 +271,6 @@ export async function deleteMyData(): Promise<void> {
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Failed to delete data' }));
-    throw new Error(err.error || `HTTP ${res.status}`);
+    throw new ApiError(err.error || `HTTP ${res.status}`, res.status);
   }
 }

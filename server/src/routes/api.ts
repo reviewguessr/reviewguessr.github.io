@@ -232,14 +232,12 @@ export function registerApiRoutes(
     const sid = getOrCreateSessionId(req, reply);
     const body = (req.body ?? {}) as {
       roundToken?: string;
-      reviewId?: number;
       reason?: string;
     };
 
     const res = await gameService.reportBadReview({
-      roundToken: body.roundToken,
-      reviewId: body.reviewId,
-      reason: body.reason,
+      roundToken: typeof body.roundToken === 'string' ? body.roundToken : undefined,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
       sessionId: sid,
     });
 

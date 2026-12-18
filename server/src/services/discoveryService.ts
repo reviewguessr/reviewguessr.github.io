@@ -3,7 +3,9 @@ import type { AppDb } from '../db/index.js';
 import { games, syncMeta } from '../db/schema.js';
 import { CURATED_GAMES, type CuratedGame } from '../data/curatedGames.js';
 import {
-  fetchSteamAppDetails,
+  fetchMonthlyTopReleases,
+  fetchReviewCounts,
+  fetchStoreItems,
   fetchSteamChartsConcurrent,
   fetchSteamChartsMostPlayed,
   fetchSteamSpyList,
@@ -13,6 +15,8 @@ import { foldText } from '../lib/redactor.js';
 
 export const TOP_1000_TARGET = 1000;
 export const MIN_REVIEWS_ELIGIBLE = 2000;
+/** How far back to read Steam's monthly top releases; SteamSpy knows everything older well */
+const TOP_RELEASE_MONTHS = 48;
 
 // Non-game / shovelware / adult-only exclusion patterns
 const EXCLUDED_NAME_RE =
@@ -68,6 +72,8 @@ const ROMAN_TO_ARABIC: Array<[RegExp, string]> = [
   [/\bII\b/g, '2'],
   [/\bV\b/g, '5'],
   [/\bX\b/g, '10'],
+  // Only at the end ("Schedule I", "Part I"), elsewhere it is the word "I"
+  [/\bI(?=$|:)/g, '1'],
 ];
 
 const ARABIC_TO_ROMAN: Array<[RegExp, string]> = [
@@ -265,6 +271,39 @@ export function isEligibleDiscoveredGame(cand: DiscoveryCandidate): boolean {
   return false;
 }
 
+/**
+ * Chooses the games of the Top 1,000 and orders them by how well-known they are in English or in
+ * Turkish, whichever is higher: Pro Soccer Online is #40 among Turkish players and nowhere near the
+ * worldwide top. Curated games and this week's Steam Top 100 are always in.
+ */
+export function pickTopGames<
+  T extends { appid: number; isCurated?: boolean; inSteamTop100: boolean },
+>(
+  byScore: T[],
+  countsEn: ReadonlyMap<number, number>,
+  countsTr: ReadonlyMap<number, number>,
+  target: number
+): T[] {
+  // Without usable counts (Steam not answering) the old popularity score has to do
+  const usable = [countsEn, countsTr].filter((c) => c.size >= byScore.length / 2);
+  const bestRank = new Map<number, number>();
+  for (const counts of usable) {
+    [...byScore]
+      .sort((a, b) => (counts.get(b.appid) ?? 0) - (counts.get(a.appid) ?? 0))
+      .forEach((g, i) =>
+        bestRank.set(g.appid, Math.min(bestRank.get(g.appid) ?? Infinity, i + 1))
+      );
+  }
+  const byFamiliarity =
+    usable.length === 0
+      ? [...byScore]
+      : [...byScore].sort((a, b) => bestRank.get(a.appid)! - bestRank.get(b.appid)!);
+
+  const isFixed = (g: T) => Boolean(g.isCurated) || g.inSteamTop100;
+  let free = target - byFamiliarity.filter(isFixed).length;
+  return byFamiliarity.filter((g) => isFixed(g) || free-- > 0).slice(0, target);
+}
+
 function parseJsonArray(json: string | null | undefined): string[] {
   if (!json) return [];
   try {
@@ -290,6 +329,7 @@ export interface DiscoveryResult {
     steamCharts: number;
     steamSpy: number;
     storeSearch: number;
+    topReleases: number;
   };
 }
 
@@ -428,6 +468,41 @@ export async function runTop1000Discovery(
   const spyAll0 = await fetchSteamSpyList('all', 0);
   ingestSpy(spyAll0, 60);
 
+  // 3b. Steam's own monthly top releases. SteamSpy has no usable numbers for many recent hits
+  // (PEAK, DELTARUNE, Subnautica 2), so without this list they never make it into the pool.
+  log('[Discovery] Fetching Steam monthly top releases...');
+  const topReleases = await fetchMonthlyTopReleases(TOP_RELEASE_MONTHS);
+  for (const appid of topReleases) {
+    mergeCandidate({ appid, name: '', totalReviews: 0, inSteamTop100: false }, 0);
+  }
+
+  // Games found on earlier days stay candidates. The sources above differ from day to day, and a game
+  // should only drop out because others are better known.
+  for (const g of db.select({ appid: games.appid, name: games.name }).from(games).all()) {
+    mergeCandidate({ appid: g.appid, name: g.name, totalReviews: 0, inSteamTop100: false }, 0);
+  }
+
+  // Official name, type and review total for everything found so far
+  const applyOfficialData = async (appids: number[]) => {
+    for (const [appid, item] of await fetchStoreItems(appids)) {
+      const cand = pool.get(appid);
+      if (!cand) continue;
+      if (!cand.isCurated && (!item.isGame || item.isAdultOnly || item.totalReviews === 0)) {
+        pool.delete(appid);
+        continue;
+      }
+      if (!cand.name) cand.name = item.name;
+      cand.totalReviews = item.totalReviews;
+      // SteamSpy entries already carry a popularity score; give the others the same scale
+      if (!spySeen.has(appid)) {
+        cand.score += 60 + Math.log10(Math.max(10, item.totalReviews)) * 75;
+      }
+    }
+  };
+  const officialChecked = new Set(pool.keys());
+  await applyOfficialData(Array.from(officialChecked));
+  log(`[Discovery] Steam top releases listed ${topReleases.length} apps.`);
+
   // Respect 1 req/60s for SteamSpy request=all&page=1 (only if needed or not in fastMode)
   const eligibleSoFar = Array.from(pool.values()).filter(isEligibleDiscoveredGame).length;
   log(`[Discovery] Eligible games after SteamSpy page=0: ${eligibleSoFar}`);
@@ -454,8 +529,8 @@ export async function runTop1000Discovery(
         {
           appid: items[idx].appid,
           name: items[idx].name,
-          // Top 100 global Steam top sellers are high-profile real games
-          totalReviews: MIN_REVIEWS_ELIGIBLE,
+          // Placeholder until the official total is applied below
+          totalReviews: officialChecked.has(items[idx].appid) ? 0 : MIN_REVIEWS_ELIGIBLE,
           inSteamTop100: false,
         },
         140 - Math.floor((start + idx) * 0.8)
@@ -475,7 +550,9 @@ export async function runTop1000Discovery(
           appid: items[idx].appid,
           name: items[idx].name,
           // Reviews_DESC top ~1,400 Steam games all have >= 2,000+ reviews
-          totalReviews: Math.max(MIN_REVIEWS_ELIGIBLE, 50000 - rankPos * 30),
+          totalReviews: officialChecked.has(items[idx].appid)
+            ? 0
+            : Math.max(MIN_REVIEWS_ELIGIBLE, 50000 - rankPos * 30),
           inSteamTop100: false,
         },
         Math.max(20, 180 - Math.floor(rankPos * 0.12))
@@ -484,20 +561,7 @@ export async function runTop1000Discovery(
   }
   log(`[Discovery] Store JSON search scanned ${storeSearchCount} entries.`);
 
-  // Resolve missing names for any Steam Top 100 chart games not yet named by SteamSpy/curated
-  const unnamedTopChart = Array.from(pool.values()).filter(
-    (c) => c.inSteamTop100 && (!c.name || c.name.trim().length < 2)
-  );
-  if (unnamedTopChart.length > 0) {
-    log(`[Discovery] Resolving names for ${unnamedTopChart.length} new Steam Chart games via appdetails...`);
-    for (const c of unnamedTopChart.slice(0, 30)) {
-      const det = await fetchSteamAppDetails(c.appid);
-      if (det && det.type === 'game' && !det.isAdultOnly) {
-        c.name = det.name;
-        if (det.developers.length > 0) c.developer = det.developers[0];
-      }
-    }
-  }
+  await applyOfficialData(Array.from(pool.keys()).filter((appid) => !officialChecked.has(appid)));
 
   // Filter eligible candidates & sort by composite score (higher = more iconic/popular)
   const eligible = Array.from(pool.values()).filter(isEligibleDiscoveredGame);
@@ -514,30 +578,12 @@ export async function runTop1000Discovery(
     return scoreB - scoreA || a.appid - b.appid;
   });
 
-  // Guarantee ALL curated games stay in the Top 1,000 list while filling up to 1,000 total
-  const top1000: Array<DiscoveryCandidate & { score: number }> = [];
-  const chosenIds = new Set<number>();
-
-  for (const c of eligible) {
-    if (top1000.length >= TOP_1000_TARGET) break;
-    top1000.push(c);
-    chosenIds.add(c.appid);
-  }
-
-  // If any curated game fell past index 1000, swap it in at the bottom
-  for (const g of CURATED_GAMES) {
-    if (!chosenIds.has(g.appid)) {
-      const cand = pool.get(g.appid);
-      if (cand) {
-        if (top1000.length >= TOP_1000_TARGET) {
-          const removed = top1000.pop();
-          if (removed) chosenIds.delete(removed.appid);
-        }
-        top1000.push(cand);
-        chosenIds.add(g.appid);
-      }
-    }
-  }
+  // Who makes the list, and in which order, depends on how many players wrote about a game
+  log('[Discovery] Counting English and Turkish reviews...');
+  const eligibleIds = eligible.map((c) => c.appid);
+  const countsEn = await fetchReviewCounts(eligibleIds, 'english');
+  const countsTr = await fetchReviewCounts(eligibleIds, 'turkish');
+  const top1000 = pickTopGames(eligible, countsEn, countsTr, TOP_1000_TARGET);
 
   // Persist Top 1,000 into SQLite `games` table
   const nowIso = new Date().toISOString();
@@ -578,6 +624,8 @@ export async function runTop1000Discovery(
           genresJson: JSON.stringify(curated?.fallbackGenres ?? []),
           headerImage: defaultHeader,
           popularityRank: rank,
+          reviewsTotalEn: countsEn.get(item.appid) ?? null,
+          reviewsTotalTr: countsTr.get(item.appid) ?? null,
           inTop1000: 1,
           updatedAt: nowIso,
         })
@@ -590,6 +638,8 @@ export async function runTop1000Discovery(
           aliasesJson: JSON.stringify(smartAliases),
           extraRedactTermsJson: JSON.stringify(smartRedact),
           popularityRank: rank,
+          reviewsTotalEn: countsEn.get(item.appid) ?? existing.reviewsTotalEn,
+          reviewsTotalTr: countsTr.get(item.appid) ?? existing.reviewsTotalTr,
           inTop1000: 1,
           updatedAt: nowIso,
         })
@@ -633,6 +683,7 @@ export async function runTop1000Discovery(
       steamCharts: steamChartAppIds.size,
       steamSpy: steamSpyUnique,
       storeSearch: storeSearchCount,
+      topReleases: topReleases.length,
     },
   };
 }

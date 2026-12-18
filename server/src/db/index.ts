@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS games (
   discount_percent INTEGER NOT NULL DEFAULT 0,
   is_free INTEGER NOT NULL DEFAULT 0,
   popularity_rank INTEGER,
+  reviews_total_en INTEGER,
+  reviews_total_tr INTEGER,
   in_top_1000 INTEGER NOT NULL DEFAULT 0,
   last_seeded_at INTEGER,
   last_reviews_refreshed_at INTEGER,
@@ -138,6 +140,8 @@ function runIdempotentMigrations(sqlite: Database.Database): void {
 
   const additions: Array<{ col: string; ddl: string }> = [
     { col: 'popularity_rank', ddl: 'ALTER TABLE games ADD COLUMN popularity_rank INTEGER' },
+    { col: 'reviews_total_en', ddl: 'ALTER TABLE games ADD COLUMN reviews_total_en INTEGER' },
+    { col: 'reviews_total_tr', ddl: 'ALTER TABLE games ADD COLUMN reviews_total_tr INTEGER' },
     {
       col: 'in_top_1000',
       ddl: 'ALTER TABLE games ADD COLUMN in_top_1000 INTEGER NOT NULL DEFAULT 0',

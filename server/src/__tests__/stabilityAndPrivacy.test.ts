@@ -16,7 +16,7 @@ import {
 import { buildApp } from '../index.js';
 import { redactReviewText } from '../lib/redactor.js';
 import { normalizeForDedup } from '../lib/deduplicator.js';
-import { decryptRoundToken } from '../lib/roundToken.js';
+import { decryptRoundToken, encryptRoundToken } from '../lib/roundToken.js';
 import { GameService } from '../services/gameService.js';
 import { pregenerateUpcomingDailies } from '../services/dailySyncService.js';
 import {
@@ -172,6 +172,14 @@ describe('Daily Stability, Unique-Session Reports, 12-Month TTL & Delete My Data
       .from(reviews)
       .where(eq(reviews.language, 'en'))
       .get()!;
+    const targetToken = encryptRoundToken({
+      mode: 'daily',
+      lang: 'en',
+      appid: targetReview.appid,
+      reviewId: targetReview.id,
+      clueReviewId: null,
+      iat: Date.now(),
+    });
 
     // Single session clicking Report 6 times MUST only count once
     for (let i = 0; i < 6; i++) {
@@ -179,7 +187,7 @@ describe('Daily Stability, Unique-Session Reports, 12-Month TTL & Delete My Data
         method: 'POST',
         url: '/api/report',
         headers: { 'x-session-id': 'spam-session-000001' },
-        payload: { reviewId: targetReview.id, reason: 'bad_review' },
+        payload: { roundToken: targetToken, reason: 'bad_review' },
       });
       expect(res.statusCode).toBe(200);
       const body = res.json();
@@ -194,7 +202,7 @@ describe('Daily Stability, Unique-Session Reports, 12-Month TTL & Delete My Data
         method: 'POST',
         url: '/api/report',
         headers: { 'x-session-id': `unique-session-0000${s}` },
-        payload: { reviewId: targetReview.id, reason: 'bad_review' },
+        payload: { roundToken: targetToken, reason: 'bad_review' },
       });
       expect(res.statusCode).toBe(200);
       expect(res.json().uniqueReportCount).toBe(s);
@@ -300,7 +308,7 @@ describe('Daily Stability, Unique-Session Reports, 12-Month TTL & Delete My Data
       method: 'POST',
       url: '/api/report',
       headers: { 'x-session-id': sid },
-      payload: { reviewId: payload.reviewId, reason: 'bad_review' },
+      payload: { roundToken: tok, reason: 'bad_review' },
     });
 
     // Verify records exist before deletion

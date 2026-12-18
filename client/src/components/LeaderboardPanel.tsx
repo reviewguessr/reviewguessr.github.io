@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import type { LeaderboardResponse, LeaderboardScope, SupportedLang } from '../types';
-import { getStrings } from '../i18n';
+import { formatError, getStrings } from '../i18n';
 import { CloseIcon } from './Icons';
 
 interface LeaderboardContentProps {
   lang: SupportedLang;
   scope: LeaderboardScope;
   data: LeaderboardResponse | null;
+  /** Known from this device even before the server has answered */
+  nickname: string | null;
   loading: boolean;
   onScopeChange: (scope: LeaderboardScope) => void;
   onSaveNickname: (nickname: string) => Promise<void>;
@@ -16,6 +18,7 @@ export const LeaderboardContent: React.FC<LeaderboardContentProps> = ({
   lang,
   scope,
   data,
+  nickname,
   loading,
   onScopeChange,
   onSaveNickname,
@@ -26,11 +29,12 @@ export const LeaderboardContent: React.FC<LeaderboardContentProps> = ({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const me = data?.me ?? {
-    nickname: null,
+  const me = {
     currentStreak: 0,
     bestStreak: 0,
     rank: null,
+    ...data?.me,
+    nickname,
   };
   const entries = data?.entries ?? [];
 
@@ -50,7 +54,7 @@ export const LeaderboardContent: React.FC<LeaderboardContentProps> = ({
       await onSaveNickname(trimmed);
       setEditing(false);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Invalid name');
+      setSaveError(formatError(err, lang));
     } finally {
       setSaving(false);
     }

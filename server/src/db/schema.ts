@@ -31,6 +31,9 @@ export const games = sqliteTable(
     discountPercent: integer('discount_percent').notNull().default(0),
     isFree: integer('is_free').notNull().default(0),
     popularityRank: integer('popularity_rank'),
+    // Steam reviews written in each language: how well known the game is among those players
+    reviewsTotalEn: integer('reviews_total_en'),
+    reviewsTotalTr: integer('reviews_total_tr'),
     inTop1000: integer('in_top_1000').notNull().default(0),
     lastSeededAt: integer('last_seeded_at'),
     lastReviewsRefreshedAt: integer('last_reviews_refreshed_at'),

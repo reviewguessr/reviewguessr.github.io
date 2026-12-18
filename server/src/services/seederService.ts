@@ -2,6 +2,7 @@ import { eq, and } from 'drizzle-orm';
 import type { AppDb } from '../db/index.js';
 import { games, reviews } from '../db/schema.js';
 import { CURATED_GAMES, type CuratedGame } from '../data/curatedGames.js';
+import { generateSmartAliases } from './discoveryService.js';
 import { fetchSteamAppDetails, fetchSteamReviewsPage, type SteamReviewItem } from '../lib/steamClient.js';
 import { evaluateReview, type SupportedLang } from '../lib/reviewFilter.js';
 import { redactReviewText, getRedactionRatio } from '../lib/redactor.js';
@@ -44,7 +45,7 @@ export function syncCuratedGamesCatalog(db: AppDb): number {
         .values({
           appid: g.appid,
           name: g.name,
-          aliasesJson: JSON.stringify(g.aliases),
+          aliasesJson: JSON.stringify(generateSmartAliases(g.name, g.aliases)),
           extraRedactTermsJson: JSON.stringify(g.extraRedactTerms),
           releaseYear: g.fallbackYear ?? null,
           genresJson: JSON.stringify(g.fallbackGenres ?? []),
@@ -57,7 +58,7 @@ export function syncCuratedGamesCatalog(db: AppDb): number {
       // Keep curated aliases and extraRedactTerms synced
       db.update(games)
         .set({
-          aliasesJson: JSON.stringify(g.aliases),
+          aliasesJson: JSON.stringify(generateSmartAliases(g.name, g.aliases)),
           extraRedactTermsJson: JSON.stringify(g.extraRedactTerms),
         })
         .where(eq(games.appid, g.appid))

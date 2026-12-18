@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { createDatabase } from '../db/index.js';
@@ -13,9 +16,12 @@ import { evaluateReview, type SupportedLang } from '../lib/reviewFilter.js';
 import { redactReviewText } from '../lib/redactor.js';
 import { isSpoiler, isWrongLanguage } from '../lib/reviewSignals.js';
 import { fetchSteamReviewsPage } from '../lib/steamClient.js';
-import { queueReseedIfOutdated } from '../services/dailySyncService.js';
+import { RESEED_IF_SEEDED_BEFORE, runResumableBackfill } from '../services/dailySyncService.js';
+import { endlessMaxRank, getFamiliarityRanks } from '../services/familiarity.js';
 import { curateReviews } from '../services/curatorService.js';
-import { bestReviews, endlessMaxRank, isSameGame, pickClueReview } from '../services/gameService.js';
+import { GameService, bestReviews, isSameGame, pickClueReview } from '../services/gameService.js';
+import { UpstashLeaderboardStore } from '../services/leaderboardStore.js';
+import { decryptRoundToken } from '../lib/roundToken.js';
 
 const LIFE_IS_STRANGE =
   'RESTORANDA ZAMANI GERİYE ALIRSANIZ MÜZİK OLDUĞU GİBİ ÇALMAYA DEVAM EDİYOR ADAMI SİKERLER BÖYLE';
@@ -176,7 +182,35 @@ describe('curateReviews', () => {
 
 describe('Round selection', () => {
   it('opens up less known games as the Endless streak grows', () => {
-    expect([0, 3, 7, 12].map(endlessMaxRank)).toEqual([150, 300, 500, Infinity]);
+    expect([0, 3, 7, 12, 20].map(endlessMaxRank)).toEqual([150, 300, 500, 750, Infinity]);
+  });
+
+  it('ranks games by how well players of that language know them', () => {
+    const { db } = createDatabase(':memory:');
+    const add = (appid: number, popularityRank: number, en: number | null, tr: number | null) =>
+      db
+        .insert(games)
+        .values({
+          appid,
+          name: `Game ${appid}`,
+          inTop1000: 1,
+          popularityRank,
+          reviewsTotalEn: en,
+          reviewsTotalTr: tr,
+          updatedAt: 'x',
+        })
+        .run();
+    add(1, 1, 9000, 10);
+    add(2, 2, 5000, 400);
+    add(3, 998, 7000, 32000);
+    const order = (lang: SupportedLang) =>
+      [...getFamiliarityRanks(db, lang)].sort((a, b) => a[1] - b[1]).map(([appid]) => appid);
+    expect(order('tr')).toEqual([3, 2, 1]);
+    expect(order('en')).toEqual([1, 3, 2]);
+
+    // Snapshot without counts: overall popularity has to do
+    db.update(games).set({ reviewsTotalTr: null }).run();
+    expect(order('tr')).toEqual([1, 2, 3]);
   });
 
   it('draws from the better part of the reviews but keeps some variety', () => {
@@ -210,16 +244,98 @@ describe('Steam review fetching', () => {
     expect(sent[1]).toMatchObject({ day_range: 14, purchase_type: 1 });
   });
 
-  it('queues already seeded games for one fresh all-time fetch', () => {
-    const { db } = createDatabase(':memory:');
-    db.insert(games)
-      .values({ appid: 1, name: 'A', inTop1000: 1, lastSeededAt: 5, updatedAt: 'x' })
+  it('fetches games seeded by the old code again, even after the database was reopened', async () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rg-reseed-')), 'db.sqlite');
+    const before = createDatabase(file);
+    const old = RESEED_IF_SEEDED_BEFORE - 60_000;
+    const row = (appid: number, at: number) => ({
+      appid,
+      name: `Game ${appid}`,
+      inTop1000: 1,
+      popularityRank: appid,
+      lastSeededAt: at,
+      seededAt: new Date(at).toISOString(),
+      updatedAt: 'x',
+    });
+    before.db
+      .insert(games)
+      .values([row(1, old), row(2, old), row(3, RESEED_IF_SEEDED_BEFORE + 60_000)])
       .run();
-    expect(queueReseedIfOutdated(db)).toBe(1);
-    expect(db.select().from(games).get()!.lastSeededAt).toBeNull();
-    db.update(games).set({ lastSeededAt: 9 }).run();
-    expect(queueReseedIfOutdated(db)).toBe(0);
-    expect(db.select().from(games).get()!.lastSeededAt).toBe(9);
+    vi.stubGlobal('fetch', async (url: string) =>
+      new Response(
+        JSON.stringify(
+          url.includes('appdetails')
+            ? { [new URL(url).searchParams.get('appids')!]: { success: true, data: { type: 'game', name: 'x' } } }
+            : { response: {} }
+        )
+      )
+    );
+    const run = (db: typeof before.db) => runResumableBackfill(db, { limit: 1, onLog: () => {} });
+
+    expect((await run(before.db)).processed).toBe(1);
+    before.sqlite.close();
+    const after = createDatabase(file);
+    expect((await run(after.db)).processed).toBe(1);
+    expect((await run(after.db)).processed).toBe(0);
+    after.sqlite.close();
+  });
+});
+
+describe('Endless memory', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('does not repeat games after a server restart wiped the disk', async () => {
+    // Just enough of Upstash's REST API: the only thing that survives the restart
+    const redis = new Map<string, string>();
+    const run = (cmd: string[]) => {
+      if (cmd[0] === 'GET') return redis.get(cmd[1]) ?? null;
+      if (cmd[0] === 'SET') redis.set(cmd[1], cmd[2]);
+      return cmd[0] === 'SMEMBERS' ? [] : 1;
+    };
+    vi.stubGlobal('fetch', async (url: string, init?: { body?: string }) => {
+      if (!url.startsWith('https://redis.test')) return new Response('{}');
+      const body = JSON.parse(init!.body!);
+      return new Response(
+        JSON.stringify(
+          Array.isArray(body[0]) ? body.map((c: string[]) => ({ result: run(c) })) : { result: run(body) }
+        )
+      );
+    });
+
+    const bootServer = () => {
+      const { db } = createDatabase(':memory:');
+      for (let appid = 1; appid <= 40; appid++) {
+        db.insert(games)
+          .values({ appid, name: `Game ${appid}`, inTop1000: 1, popularityRank: appid, updatedAt: 'x' })
+          .run();
+        db.insert(reviews)
+          .values({
+            steamReviewId: `r${appid}`,
+            appid,
+            language: 'tr',
+            rawText: `yorum ${appid}`,
+            redactedSegmentsJson: '[]',
+            normalizedText: `yorum ${appid}`,
+            votedUp: 1,
+            timestampCreated: 1,
+            createdAt: 'x',
+          })
+          .run();
+      }
+      return new GameService(db, new UpstashLeaderboardStore('https://redis.test', 'token'));
+    };
+
+    const dealt: number[] = [];
+    for (let restart = 0; restart < 3; restart++) {
+      const server = bootServer();
+      for (let i = 0; i < 10; i++) {
+        const round = await server.getNextEndlessRound('tr', 'returning-player-1');
+        const { appid } = decryptRoundToken(round!.roundToken)!;
+        dealt.push(appid);
+        await server.submitGuess({ roundToken: round!.roundToken, guessedAppId: appid, attemptNumber: 1 });
+      }
+    }
+    expect(new Set(dealt).size).toBe(30);
   });
 });
 

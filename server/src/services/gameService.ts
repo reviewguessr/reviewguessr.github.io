@@ -23,6 +23,13 @@ import type { SupportedLang } from '../lib/reviewFilter.js';
 import { topicTokens } from '../lib/reviewSignals.js';
 import { validateNickname } from '../lib/nickname.js';
 import {
+  DAILY_EASY_MAX_RANK,
+  DAILY_HARD_MAX_RANK,
+  DAILY_MID_MAX_RANK,
+  endlessMaxRank,
+  getFamiliarityRanks,
+} from './familiarity.js';
+import {
   createLeaderboardStore,
   type ActiveEndlessRound,
   type LeaderboardScope,
@@ -35,18 +42,8 @@ export const DAILY_ROUNDS_COUNT = 5;
 const DAILY_GAME_COOLDOWN_DAYS = 30;
 const ENDLESS_GAME_COOLDOWN_ROUNDS = 30;
 
-/** Popularity bands of the Daily Challenge (rounds 1-2, round 3, rounds 4-5) */
-const DAILY_EASY_MAX_RANK = 120;
-const DAILY_MID_MAX_RANK = 300;
-const DAILY_HARD_MAX_RANK = 600;
-
-/** Endless starts with well-known games and widens the pool as the streak grows */
-const ENDLESS_RANK_BY_STREAK: ReadonlyArray<{ minStreak: number; maxRank: number }> = [
-  { minStreak: 12, maxRank: Infinity },
-  { minStreak: 7, maxRank: 500 },
-  { minStreak: 3, maxRank: 300 },
-  { minStreak: 0, maxRank: 150 },
-];
+/** Rounds remembered in the player's session so that nothing repeats after a server restart */
+const ENDLESS_REMEMBERED_ROUNDS = 120;
 /** Never draw from fewer games than this; widen to the next band instead */
 const ENDLESS_MIN_GAMES_IN_BAND = 15;
 
@@ -64,10 +61,6 @@ export function isSameGame(nameA: string, nameB: string): boolean {
       .trim();
   const a = base(nameA);
   return a.length > 0 && a === base(nameB);
-}
-
-export function endlessMaxRank(streak: number): number {
-  return ENDLESS_RANK_BY_STREAK.find((b) => streak >= b.minStreak)?.maxRank ?? Infinity;
 }
 
 /** The better part of a game's reviews (sorted best first): top 60%, at least 3, at most `cap`. */
@@ -97,6 +90,13 @@ export function pickClueReview(
       .map((r) => ({ r, s: score(r) }))
       .sort((a, b) => b.s - a.s || a.r.id - b.r.id)[0]?.r ?? null
   );
+}
+
+/** One round the player was already dealt, newest first in lists */
+interface SeenRound {
+  id?: number;
+  reviewId: number;
+  appid: number;
 }
 
 type ReviewPick = Pick<ReviewRow, 'id' | 'appid' | 'qualityScore'>;
@@ -458,30 +458,23 @@ export class GameService {
       return da.localeCompare(dbStr);
     });
 
-    // Popularity-weighted Daily curve:
+    // Daily curve by how well players of this language know the games:
     // Rounds 1-2: games everybody knows
     // Round 3: mid-tier
     // Rounds 4-5: harder, but still known; the long tail is only a last resort
-    const highPop = sortDeterministically(
-      offCooldown.filter((g) => g.popularityRank !== null && g.popularityRank <= DAILY_EASY_MAX_RANK),
-      'high'
-    );
+    const ranks = getFamiliarityRanks(this.db, lang);
+    const knownBetween = (above: number, upTo: number) =>
+      offCooldown.filter((g) => {
+        const rank = ranks.get(g.appid) ?? Infinity;
+        return rank > above && rank <= upTo;
+      });
+    const highPop = sortDeterministically(knownBetween(0, DAILY_EASY_MAX_RANK), 'high');
     const midPop = sortDeterministically(
-      offCooldown.filter(
-        (g) =>
-          g.popularityRank !== null &&
-          g.popularityRank > DAILY_EASY_MAX_RANK &&
-          g.popularityRank <= DAILY_MID_MAX_RANK
-      ),
+      knownBetween(DAILY_EASY_MAX_RANK, DAILY_MID_MAX_RANK),
       'mid'
     );
     const deepCuts = sortDeterministically(
-      offCooldown.filter(
-        (g) =>
-          g.popularityRank !== null &&
-          g.popularityRank > DAILY_MID_MAX_RANK &&
-          g.popularityRank <= DAILY_HARD_MAX_RANK
-      ),
+      knownBetween(DAILY_MID_MAX_RANK, DAILY_HARD_MAX_RANK),
       'deep'
     );
     const fallbackPool = [...sortDeterministically(offCooldown, 'any'), ...onCooldown];
@@ -646,23 +639,28 @@ export class GameService {
     if (allRawActiveReviews.length === 0) return null;
 
     // Prefer games flagged in_top_1000 = 1 when seeded Top 1,000 reviews are present
-    const rankById = new Map(
-      this.db
-        .select({ appid: games.appid, rank: games.popularityRank })
-        .from(games)
-        .where(eq(games.inTop1000, 1))
-        .all()
-        .map((g) => [g.appid, g.rank ?? Infinity])
-    );
+    const rankById = getFamiliarityRanks(this.db, lang);
     const top1000Reviews = allRawActiveReviews.filter((r) => rankById.has(r.appid));
     const allActiveReviews = top1000Reviews.length > 0 ? top1000Reviews : allRawActiveReviews;
 
-    let history = this.db
-      .select()
+    const localHistory: SeenRound[] = this.db
+      .select({
+        id: sessionHistory.id,
+        reviewId: sessionHistory.reviewId,
+        appid: sessionHistory.appid,
+      })
       .from(sessionHistory)
       .where(and(eq(sessionHistory.sessionId, sessionId), eq(sessionHistory.language, lang)))
-      .orderBy(desc(sessionHistory.createdAt))
+      .orderBy(desc(sessionHistory.createdAt), desc(sessionHistory.id))
       .all();
+    // That table sits on a disk that is wiped whenever the server restarts; the session is not
+    const localIds = new Set(localHistory.map((h) => h.reviewId));
+    let history: SeenRound[] = [
+      ...localHistory,
+      ...(session.recent ?? [])
+        .filter(([reviewId]) => !localIds.has(reviewId))
+        .map(([reviewId, appid]) => ({ reviewId, appid })),
+    ];
 
     let recycledHistory = false;
 
@@ -697,7 +695,7 @@ export class GameService {
       }
 
       const allAppIds = Array.from(byGame.keys());
-      const bands = [endlessMaxRank(session.currentStreak), 300, 500, Infinity];
+      const bands = [endlessMaxRank(session.currentStreak), 300, 500, 750, Infinity];
       const appIds =
         bands
           .filter((maxRank, i) => i === 0 || maxRank > bands[0])
@@ -714,8 +712,10 @@ export class GameService {
     if (!picked && history.length > 0) {
       const recycleCount = Math.max(1, Math.ceil(history.length * 0.5));
       const oldestEntries = history.slice(history.length - recycleCount);
-      const idsToDelete = oldestEntries.map((h) => h.id);
-      this.db.delete(sessionHistory).where(inArray(sessionHistory.id, idsToDelete)).run();
+      const idsToDelete = oldestEntries.flatMap((h) => (h.id === undefined ? [] : [h.id]));
+      if (idsToDelete.length > 0) {
+        this.db.delete(sessionHistory).where(inArray(sessionHistory.id, idsToDelete)).run();
+      }
 
       recycledHistory = true;
       history = history.slice(0, history.length - recycleCount);
@@ -777,6 +777,9 @@ export class GameService {
     await this.leaderboardStore.saveSession(sessionId, lang, {
       ...session,
       activeRound,
+      recent: [{ reviewId: selected.id, appid: selected.appid }, ...history]
+        .slice(0, ENDLESS_REMEMBERED_ROUNDS)
+        .map((h) => [h.reviewId, h.appid]),
       updatedAt: session.updatedAt || nowMs,
     });
 
@@ -986,6 +989,7 @@ export class GameService {
         };
 
         await this.leaderboardStore.saveSession(sid, payload.lang, {
+          ...session,
           activeRound: updatedActive,
           currentStreak: nextCurrent,
           bestStreak: nextBest,
@@ -1023,9 +1027,9 @@ export class GameService {
         };
 
         await this.leaderboardStore.saveSession(sid, payload.lang, {
+          ...session,
           activeRound: updatedActive,
           currentStreak: 0,
-          bestStreak: session.bestStreak,
           updatedAt: nowMs,
         });
 
@@ -1117,7 +1121,9 @@ export class GameService {
       return { error: check.error || 'Invalid nickname', statusCode: 400 };
     }
 
-    await this.leaderboardStore.setNickname(sessionId, check.nickname);
+    // In order with the player's guesses: both rewrite the same profile record
+    const nickname = check.nickname;
+    await this.inSessionOrder(sessionId, () => this.leaderboardStore.setNickname(sessionId, nickname));
     const leaderboard = await this.leaderboardStore.getLeaderboard(scope, sessionId, activeLang, 10);
     return { nickname: check.nickname, leaderboard };
   }
@@ -1155,9 +1161,12 @@ export class GameService {
     return list;
   }
 
+  /**
+   * Counts a player's report. Only the token of a round the player was really dealt is accepted:
+   * with plain review ids, five made-up sessions could hide any review of the game.
+   */
   async reportBadReview(params: {
     roundToken?: string;
-    reviewId?: number;
     reason?: string;
     sessionId: string;
   }): Promise<{
@@ -1167,14 +1176,14 @@ export class GameService {
     uniqueReportCount?: number;
     disabled?: boolean;
   }> {
-    let reviewId = params.reviewId;
-    if (!reviewId && params.roundToken) {
-      const payload = decryptRoundToken(params.roundToken);
-      if (payload) reviewId = payload.reviewId;
-    }
-    if (!reviewId || !Number.isInteger(reviewId) || !params.sessionId) {
+    const payload = params.roundToken ? decryptRoundToken(params.roundToken) : null;
+    if (!payload || !params.sessionId) {
       return { ok: false };
     }
+    if (payload.mode === 'endless' && payload.sessionId !== params.sessionId) {
+      return { ok: false };
+    }
+    const reviewId = payload.reviewId;
 
     const rev = this.db.select().from(reviews).where(eq(reviews.id, reviewId)).get();
     if (!rev) return { ok: false };

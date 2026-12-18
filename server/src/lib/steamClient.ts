@@ -16,6 +16,8 @@ export interface SteamReviewsPage {
   success: number;
   cursor: string;
   reviews: SteamReviewItem[];
+  /** All reviews matching the request, not just this page */
+  totalMatching: number;
 }
 
 export interface SteamAppDetails {
@@ -237,13 +239,15 @@ export async function fetchSteamReviewsPage(params: {
     response?: {
       cursor?: string;
       reviews?: SteamReviewItem[];
+      total_matching?: number;
     };
   }>(url, 'reviews_api');
 
-  const reviews = data?.response?.reviews;
-  if (!Array.isArray(reviews)) {
+  if (!data?.response) {
     return null;
   }
+  // Steam leaves the list out when nothing matches
+  const reviews = data.response.reviews ?? [];
 
   const langMatched = reviews.filter(
     (r) => !r.language || r.language.toLowerCase() === params.language
@@ -253,6 +257,7 @@ export async function fetchSteamReviewsPage(params: {
     success: 1,
     cursor: data?.response?.cursor ?? '',
     reviews: langMatched,
+    totalMatching: data?.response?.total_matching ?? reviews.length,
   };
 }
 
@@ -353,6 +358,108 @@ export async function fetchSteamAppDetails(appid: number): Promise<SteamAppDetai
     isFree,
     isAdultOnly,
   };
+}
+
+export interface StoreItemSummary {
+  appid: number;
+  name: string;
+  /** False for DLC, software, soundtracks and videos */
+  isGame: boolean;
+  isAdultOnly: boolean;
+  /** Reviews in all languages */
+  totalReviews: number;
+  /** Reviews in the requested language; null when Steam leaves it out, which does not mean zero */
+  languageReviews: number | null;
+}
+
+const STORE_ITEMS_PER_REQUEST = 100;
+
+/** Name, type and review counts of many apps at once, from the API behind Steam's own store pages. */
+export async function fetchStoreItems(
+  appids: number[],
+  language: 'english' | 'turkish' = 'english'
+): Promise<Map<number, StoreItemSummary>> {
+  const out = new Map<number, StoreItemSummary>();
+  for (let i = 0; i < appids.length; i += STORE_ITEMS_PER_REQUEST) {
+    const input = {
+      ids: appids.slice(i, i + STORE_ITEMS_PER_REQUEST).map((appid) => ({ appid })),
+      context: { language, country_code: 'US' },
+      data_request: { include_basic_info: true, include_reviews: true },
+    };
+    const qs = new URLSearchParams({ input_json: JSON.stringify(input) });
+    const data = await fetchJsonWithBackoff<{
+      response?: {
+        store_items?: Array<{
+          appid?: number;
+          success?: number;
+          name?: string;
+          type?: number;
+          content_descriptorids?: number[];
+          reviews?: {
+            summary_filtered?: { review_count?: number };
+            summary_language_specific?: { review_count?: number };
+          };
+        }>;
+      };
+    }>(`https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?${qs}`, 'reviews_api');
+
+    for (const item of data?.response?.store_items ?? []) {
+      if (item.success !== 1 || !item.appid || !item.name) continue;
+      out.set(item.appid, {
+        appid: item.appid,
+        name: item.name,
+        isGame: item.type === 0,
+        isAdultOnly: (item.content_descriptorids ?? []).includes(3),
+        totalReviews: item.reviews?.summary_filtered?.review_count ?? 0,
+        languageReviews: item.reviews?.summary_language_specific?.review_count ?? null,
+      });
+    }
+  }
+  return out;
+}
+
+/** How many reviews each game has in one language. Games Steam gives no answer for are left out. */
+export async function fetchReviewCounts(
+  appids: number[],
+  language: 'english' | 'turkish'
+): Promise<Map<number, number>> {
+  const counts = new Map<number, number>();
+  for (const [appid, item] of await fetchStoreItems(appids, language)) {
+    if (item.languageReviews !== null) counts.set(appid, item.languageReviews);
+  }
+  // The store API skips the language count for some games, among them big ones like eFootball
+  await Promise.all(
+    appids
+      .filter((appid) => !counts.has(appid))
+      .map(async (appid) => {
+        const page = await fetchSteamReviewsPage({ appid, language, numPerPage: 1 });
+        if (page) counts.set(appid, page.totalMatching);
+      })
+  );
+  return counts;
+}
+
+/** Appids of Steam's official monthly "top new releases" lists, newest month first. */
+export async function fetchMonthlyTopReleases(
+  months: number,
+  now: Date = new Date()
+): Promise<number[]> {
+  const appids = new Set<number>();
+  for (let i = 0; i < months; i++) {
+    const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1) / 1000;
+    const qs = new URLSearchParams({ input_json: JSON.stringify({ rtime_month: monthStart }) });
+    const data = await fetchJsonWithBackoff<{
+      response?: { top_combined_app_and_dlc_releases?: Array<{ appid?: number }> };
+    }>(
+      `https://api.steampowered.com/ISteamChartsService/GetMonthTopAppReleases/v1/?${qs}`,
+      'reviews_api',
+      2
+    );
+    for (const r of data?.response?.top_combined_app_and_dlc_releases ?? []) {
+      if (r.appid) appids.add(r.appid);
+    }
+  }
+  return Array.from(appids);
 }
 
 /**

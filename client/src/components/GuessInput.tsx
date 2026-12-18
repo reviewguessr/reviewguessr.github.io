@@ -10,7 +10,8 @@ interface GuessInputProps {
   maxAttempts: number;
   wrongGuesses: WrongGuessEntry[];
   submitting: boolean;
-  onGuess: (game: SearchGameItem) => void;
+  /** Resolves to false when the guess did not go through, e.g. because the connection dropped */
+  onGuess: (game: SearchGameItem) => Promise<boolean>;
   onSkip: () => void;
 }
 
@@ -26,6 +27,7 @@ export const GuessInput: React.FC<GuessInputProps> = ({
   const t = getStrings(lang);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchGameItem[]>([]);
+  const [resultsFor, setResultsFor] = useState('');
   const [selectedGame, setSelectedGame] = useState<SearchGameItem | null>(null);
   const [activeIndex, setActiveIndex] = useState(-1);
   const [open, setOpen] = useState(false);
@@ -54,9 +56,10 @@ export const GuessInput: React.FC<GuessInputProps> = ({
 
     let cancelled = false;
     const timer = setTimeout(async () => {
-      const items = await searchSteamGames(trimmed, excludedAppIds);
-      if (cancelled) return;
+      const items = await searchSteamGames(trimmed, excludedAppIds).catch(() => null);
+      if (cancelled || !items) return;
       setResults(items);
+      setResultsFor(trimmed);
       setOpen(true);
       setActiveIndex(items.length > 0 ? 0 : -1);
     }, 90);
@@ -86,19 +89,22 @@ export const GuessInput: React.FC<GuessInputProps> = ({
     inputRef.current?.focus();
   };
 
-  const handleSubmit = (e?: React.FormEvent) => {
+  // Results lag behind fast typing. Until they match the text, the first one is a game the player
+  // never asked for, and sending it would cost an attempt.
+  const target =
+    selectedGame ??
+    (resultsFor === query.trim() ? results[open && activeIndex >= 0 ? activeIndex : 0] : undefined);
+
+  const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (submitting) return;
+    if (submitting || !target) return;
 
-    const target = selectedGame ?? (open && activeIndex >= 0 ? results[activeIndex] : results[0]);
-    if (!target) return;
-
-    onGuess(target);
+    chooseItem(target);
+    if (!(await onGuess(target))) return;
     setQuery('');
     setSelectedGame(null);
     setResults([]);
-    setOpen(false);
-    setActiveIndex(-1);
+    setResultsFor('');
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -120,25 +126,7 @@ export const GuessInput: React.FC<GuessInputProps> = ({
       setActiveIndex(-1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (open && activeIndex >= 0 && results[activeIndex]) {
-        const picked = results[activeIndex];
-        onGuess(picked);
-        setQuery('');
-        setSelectedGame(null);
-        setResults([]);
-        setOpen(false);
-        setActiveIndex(-1);
-      } else if (selectedGame) {
-        handleSubmit();
-      } else if (results.length > 0) {
-        const picked = results[0];
-        onGuess(picked);
-        setQuery('');
-        setSelectedGame(null);
-        setResults([]);
-        setOpen(false);
-        setActiveIndex(-1);
-      }
+      if (!e.repeat) void handleSubmit();
     }
   };
 
@@ -163,7 +151,8 @@ export const GuessInput: React.FC<GuessInputProps> = ({
               }
             }}
             onKeyDown={handleKeyDown}
-            disabled={submitting}
+            // Not disabled: that would drop the focus after every guess
+            readOnly={submitting}
             autoComplete="off"
             spellCheck={false}
             placeholder={t.searchPlaceholder}
@@ -217,7 +206,7 @@ export const GuessInput: React.FC<GuessInputProps> = ({
         <div className="flex gap-2 shrink-0">
           <button
             type="submit"
-            disabled={submitting || (!selectedGame && results.length === 0)}
+            disabled={submitting || !target}
             className="flex-1 sm:flex-initial h-[42px] px-4 rounded-[2px] bg-[#66c0f4] text-[#171a21] font-semibold text-[14px] disabled:opacity-40 hover:bg-[#7ccbf7] transition-colors whitespace-nowrap"
           >
             {t.guessBtn}
