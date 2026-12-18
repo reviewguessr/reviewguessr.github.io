@@ -1,0 +1,111 @@
+import { describe, it, expect } from 'vitest';
+import {
+  generateSmartAliases,
+  generateAutoRedactTerms,
+  isEligibleDiscoveredGame,
+} from '../services/discoveryService.js';
+
+describe('Top 1,000 Discovery Filtering & Smart Alias/Redact Generation', () => {
+  it('generates Roman <-> Arabic variants, strips ®/™, splits subtitles, and preserves hand-crafted aliases', () => {
+    const aliases = generateSmartAliases('DARK SOULS™ III: Deluxe Edition', ['ds3', 'dark souls 3']);
+    expect(aliases).toContain('ds3');
+    expect(aliases).toContain('dark souls 3');
+    expect(aliases).toContain('dark souls iii');
+
+    const gtaAliases = generateSmartAliases('Grand Theft Auto® V', ['gta 5', 'gtav']);
+    expect(gtaAliases).toContain('gta 5');
+    expect(gtaAliases).toContain('gtav');
+    expect(gtaAliases).toContain('grand theft auto 5');
+    expect(gtaAliases).toContain('grand theft auto v');
+
+    const civAliases = generateSmartAliases("Sid Meier's Civilization® VI", []);
+    expect(civAliases).toContain("sid meier's civilization 6");
+    expect(civAliases).toContain('sid meiers civilization 6');
+
+    const subtitleSplit = generateSmartAliases('Hollow Knight: Silksong', []);
+    expect(subtitleSplit).toContain('hollow knight');
+    expect(subtitleSplit).toContain('silksong');
+
+    const dashSplit = generateSmartAliases('Disco Elysium - The Final Cut', []);
+    expect(dashSplit).toContain('disco elysium');
+  });
+
+  it('auto-generates extraRedactTerms from developer names without overwriting hand-crafted terms', () => {
+    const terms = generateAutoRedactTerms(
+      'ELDEN RING: Shadow of the Erdtree',
+      ['FromSoftware Inc.'],
+      ['malenia', 'tarnished']
+    );
+    expect(terms).toContain('malenia');
+    expect(terms).toContain('tarnished');
+    expect(terms).toContain('fromsoftware');
+  });
+
+  it('filters real games cleanly: accepts >=2000 reviews or Steam Top 100, rejects DLC/tools/adult shovelware', () => {
+    expect(
+      isEligibleDiscoveredGame({
+        appid: 1245620,
+        name: 'ELDEN RING',
+        totalReviews: 700000,
+        inSteamTop100: true,
+      })
+    ).toBe(true);
+
+    // Day-1 viral launch in Steam Top 100 with <2000 reviews MUST be accepted
+    expect(
+      isEligibleDiscoveredGame({
+        appid: 9999999,
+        name: 'Brand New Viral Launch',
+        totalReviews: 450,
+        inSteamTop100: true,
+      })
+    ).toBe(true);
+
+    // Low-review game outside Top 100 MUST be rejected
+    expect(
+      isEligibleDiscoveredGame({
+        appid: 8888888,
+        name: 'Obscure Indie Prototype',
+        totalReviews: 620,
+        inSteamTop100: false,
+      })
+    ).toBe(false);
+
+    // Soundtracks, demos, DLCs, tools, dedicated servers, adult shovelware MUST be rejected
+    expect(
+      isEligibleDiscoveredGame({
+        appid: 5555551,
+        name: 'Portal 2 - Original Soundtrack',
+        totalReviews: 12000,
+        inSteamTop100: false,
+      })
+    ).toBe(false);
+
+    expect(
+      isEligibleDiscoveredGame({
+        appid: 5555552,
+        name: 'Valheim Dedicated Server',
+        totalReviews: 5000,
+        inSteamTop100: true,
+      })
+    ).toBe(false);
+
+    expect(
+      isEligibleDiscoveredGame({
+        appid: 5555553,
+        name: 'Hentai Waifu Uncovered 18+',
+        totalReviews: 8000,
+        inSteamTop100: false,
+      })
+    ).toBe(false);
+
+    expect(
+      isEligibleDiscoveredGame({
+        appid: 250820, // SteamVR tool
+        name: 'SteamVR',
+        totalReviews: 90000,
+        inSteamTop100: true,
+      })
+    ).toBe(false);
+  });
+});

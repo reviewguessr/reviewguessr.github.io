@@ -1,0 +1,71 @@
+name: Daily Top 1000 Steam Sync
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install server dependencies
+        run: npm --prefix server ci
+
+      - name: Download latest DB snapshot (if present)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p data
+          if gh release download latest-db -p reviewguessr.db -D data --clobber 2>/dev/null; then
+            echo "Downloaded existing reviewguessr.db ($(du -h data/reviewguessr.db | cut -f1))"
+          else
+            echo "No existing latest-db release found; starting fresh."
+          fi
+
+      - name: Run daily Top 1000 sync & checkpoint DB
+        run: |
+          npm run sync:daily
+          npm run db:checkpoint
+          ls -lh data/reviewguessr.db
+
+      - name: Upload updated DB to latest-db release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest-db >/dev/null 2>&1; then
+            gh release upload latest-db data/reviewguessr.db --clobber
+          else
+            gh release create latest-db data/reviewguessr.db \
+              --title "Latest DB Snapshot" \
+              --notes "Automated daily Top 1,000 Steam review snapshot."
+          fi
+
+      - name: Trigger Render redeploy (if hook configured)
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
+            echo "Triggered Render deploy hook."
+          else
+            echo "RENDER_DEPLOY_HOOK_URL secret not set; skipping."
+          fi

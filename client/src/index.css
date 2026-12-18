@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+:root {
+  --bg-page: #171a21;
+  --bg-surface: #1b2838;
+  --bg-elevated: #213042;
+  --border: #2a475e;
+  --text-primary: #e6edf3;
+  --text-muted: #8f98a0;
+  --accent: #66c0f4;
+  --positive: #a4d007;
+  --negative: #c94a4a;
+  --redacted: #0d1117;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100dvh;
+}
+
+.font-serif-review {
+  font-family: 'Newsreader', Georgia, serif;
+}
+
+.font-mono-meta {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.redacted-bar {
+  display: inline-block;
+  background-color: var(--redacted);
+  border: 1px solid #090c10;
+  border-radius: 2px;
+  height: 1.05em;
+  vertical-align: -0.14em;
+  user-select: none;
+  margin: 0 1px;
+}
+
+/* Mobile Safari zoom prevention: inputs strictly >= 16px */
+input,
+select,
+textarea {
+  font-size: 16px;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}

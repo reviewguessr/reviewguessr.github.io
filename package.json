@@ -1,0 +1,19 @@
+{
+  "name": "reviewguessr",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build && npm --prefix server run build",
+    "start": "npm --prefix server run start",
+    "test": "npm --prefix server run test",
+    "discover": "npm --prefix server run discover",
+    "seed": "npm --prefix server run seed",
+    "seed:all": "npm --prefix server run seed:all",
+    "sync:daily": "npm --prefix server run sync:daily",
+    "db:checkpoint": "npm --prefix server run db:checkpoint",
+    "refresh": "npm --prefix server run refresh"
+  }
+}
